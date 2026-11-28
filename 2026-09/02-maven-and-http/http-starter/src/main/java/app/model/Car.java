@@ -4,6 +4,9 @@ import app.exception.ValidationException;
 import jakarta.persistence.*;
 import org.springframework.data.domain.Persistable;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+
 @Entity
 @Table(name = "cars")
 @Inheritance(strategy = InheritanceType.SINGLE_TABLE)
@@ -66,6 +69,7 @@ public abstract class Car implements Persistable<String> {
     @PostLoad
     @PostPersist
     void markNotNew() { this.entityNew = false; }
+
     public void setId(String id) { this.id = id; }
     public String getBrand() { return brand; }
     public void setBrand(String brand) { this.brand = brand; }
@@ -107,11 +111,15 @@ public abstract class Car implements Persistable<String> {
     }
 
     public double calculateCost(long hours, double distance) {
-        long effectiveHours = Math.max(1, hours);
-        double base = effectiveHours * getHourlyRate();
-        double freeKm = effectiveHours * getFreeKmPerHour();
-        double extraKm = Math.max(0.0, distance - freeKm);
-        double extraCost = extraKm * getExtraKmRate();
-        return Math.round((base + extraCost) * 100.0) / 100.0;
+        if (!Double.isFinite(distance) || distance < 0) {
+            throw new ValidationException("Distance must be a finite non-negative number");
+        }
+        long effectiveHours = Math.max(1L, hours);
+        BigDecimal h = BigDecimal.valueOf(effectiveHours);
+        BigDecimal base = h.multiply(BigDecimal.valueOf(getHourlyRate()));
+        BigDecimal freeKm = h.multiply(BigDecimal.valueOf(getFreeKmPerHour()));
+        BigDecimal extraKm = BigDecimal.valueOf(distance).subtract(freeKm).max(BigDecimal.ZERO);
+        BigDecimal extraCost = extraKm.multiply(BigDecimal.valueOf(getExtraKmRate()));
+        return base.add(extraCost).setScale(2, RoundingMode.HALF_UP).doubleValue();
     }
 }

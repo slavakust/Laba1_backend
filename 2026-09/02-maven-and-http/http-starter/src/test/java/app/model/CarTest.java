@@ -15,11 +15,10 @@ public class CarTest {
         assertEquals(0, car.getMinExperience());
         assertFalse(car.isDepositRequired());
 
-        double costWithin = car.calculateCost(2, 30.0);
-        assertEquals(30.0, costWithin);
-
-        double costExtra = car.calculateCost(2, 50.0);
-        assertEquals(80.0, costExtra);
+        assertEquals(30.0, car.calculateCost(2, 30.0));
+        assertEquals(30.0, car.calculateCost(2, 40.0));
+        assertEquals(80.0, car.calculateCost(2, 50.0));
+        assertEquals(15.0, car.calculateCost(0, 10.0));
     }
 
     @Test
@@ -30,11 +29,17 @@ public class CarTest {
         assertEquals(2, car.getMinExperience());
         assertTrue(car.isDepositRequired());
 
-        double costWithin = car.calculateCost(2, 50.0);
-        assertEquals(100.0, costWithin);
+        assertEquals(100.0, car.calculateCost(2, 50.0));
+        assertEquals(400.0, car.calculateCost(2, 80.0));
+        assertEquals(118.45, car.calculateCost(2, 61.23));
+    }
 
-        double costExtra = car.calculateCost(2, 80.0);
-        assertEquals(400.0, costExtra);
+    @Test
+    void testCalculateCostRejectsInvalidDistances() {
+        Car car = new EconomyCar("c1", "Kia", "Rio", "A111AA", 2021, 1000.0);
+        assertThrows(ValidationException.class, () -> car.calculateCost(2, -1.0));
+        assertThrows(ValidationException.class, () -> car.calculateCost(2, Double.NaN));
+        assertThrows(ValidationException.class, () -> car.calculateCost(2, Double.POSITIVE_INFINITY));
     }
 
     @Test
