@@ -1,6 +1,6 @@
 package app.web.dto;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 public record RentalSummary(
         String id,
@@ -9,6 +9,6 @@ public record RentalSummary(
         String carModel,
         boolean active,
         Double totalCost,
-        LocalDateTime startedAt,
-        LocalDateTime endedAt
+        Instant startedAt,
+        Instant endedAt
 ) {}

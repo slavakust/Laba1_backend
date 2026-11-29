@@ -3,7 +3,7 @@ package app.model;
 import jakarta.persistence.*;
 import org.springframework.data.domain.Persistable;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 @Entity
 @Table(name = "rentals")
@@ -33,10 +33,13 @@ public class Rental implements Persistable<String> {
     private boolean active;
 
     @Column(name = "started_at", nullable = false)
-    private LocalDateTime startedAt;
+    private Instant startedAt;
 
     @Column(name = "ended_at")
-    private LocalDateTime endedAt;
+    private Instant endedAt;
+
+    @Version
+    private Long version;
 
     public Rental() {}
 
@@ -45,7 +48,7 @@ public class Rental implements Persistable<String> {
         this.car = car;
         this.driver = driver;
         this.active = true;
-        this.startedAt = LocalDateTime.now();
+        this.startedAt = Instant.now();
     }
 
     @Override
@@ -57,6 +60,7 @@ public class Rental implements Persistable<String> {
     @PostLoad
     @PostPersist
     void markNotNew() { this.entityNew = false; }
+
     public void setId(String id) { this.id = id; }
     public Car getCar() { return car; }
     public void setCar(Car car) { this.car = car; }
@@ -70,8 +74,8 @@ public class Rental implements Persistable<String> {
     public void setTotalCost(Double totalCost) { this.totalCost = totalCost; }
     public boolean isActive() { return active; }
     public void setActive(boolean active) { this.active = active; }
-    public LocalDateTime getStartedAt() { return startedAt; }
-    public void setStartedAt(LocalDateTime startedAt) { this.startedAt = startedAt; }
-    public LocalDateTime getEndedAt() { return endedAt; }
-    public void setEndedAt(LocalDateTime endedAt) { this.endedAt = endedAt; }
+    public Instant getStartedAt() { return startedAt; }
+    public void setStartedAt(Instant startedAt) { this.startedAt = startedAt; }
+    public Instant getEndedAt() { return endedAt; }
+    public void setEndedAt(Instant endedAt) { this.endedAt = endedAt; }
 }

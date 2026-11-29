@@ -12,10 +12,22 @@ public interface DriverRepository extends JpaRepository<Driver, String> {
 
     boolean existsByEmailIgnoreCase(String email);
 
-    Optional<Driver> findByEmailIgnoreCase(String email);
-
-    @Query("select distinct d from Driver d left join fetch d.rentals r left join fetch r.car order by d.id")
-    List<Driver> findAllWithDetails();
+    @Query("""
+            select distinct d from Driver d
+            left join fetch d.rentals r
+            left join fetch r.car
+            where d.age >= :minAge
+              and d.hasDeposit in :depositValues
+              and (:requireHasCar = false or exists (select 1 from Car c where c.driver = d))
+              and (:requireNoCar = false or not exists (select 1 from Car c where c.driver = d))
+            order by d.id
+            """)
+    List<Driver> findFilteredWithDetails(
+            @Param("minAge") int minAge,
+            @Param("depositValues") List<Boolean> depositValues,
+            @Param("requireHasCar") boolean requireHasCar,
+            @Param("requireNoCar") boolean requireNoCar
+    );
 
     @Query("select distinct d from Driver d left join fetch d.rentals r left join fetch r.car where d.id = :id")
     Optional<Driver> findByIdWithDetails(@Param("id") String id);

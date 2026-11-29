@@ -1,6 +1,6 @@
 package app.web.dto;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 public record RentalResponse(
         String id,
@@ -8,8 +8,8 @@ public record RentalResponse(
         Long hours,
         Double distance,
         Double totalCost,
-        LocalDateTime startedAt,
-        LocalDateTime endedAt,
+        Instant startedAt,
+        Instant endedAt,
         CarSummary car,
         DriverSummary driver
 ) {}

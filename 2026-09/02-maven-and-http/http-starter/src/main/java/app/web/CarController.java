@@ -5,12 +5,17 @@ import app.model.CarType;
 import app.service.RentalService;
 import app.web.dto.*;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Size;
 import org.springframework.http.ResponseEntity;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
 import java.net.URI;
 import java.util.List;
 
+@Validated
 @RestController
 @RequestMapping("/cars")
 public class CarController {
@@ -24,8 +29,8 @@ public class CarController {
     public List<CarResponse> list(
             @RequestParam(required = false) CarType type,
             @RequestParam(required = false) CarStatus status,
-            @RequestParam(required = false) Integer minYear,
-            @RequestParam(required = false) String model
+            @RequestParam(required = false) @Min(1900) Integer minYear,
+            @RequestParam(required = false) @Size(max = 100) String model
     ) {
         return rentalService.listCars(type, status, minYear, model);
     }
@@ -41,7 +46,11 @@ public class CarController {
                 req.id(), req.brand(), req.model(), req.plateNumber(),
                 req.productionYear(), req.mileage(), req.type()
         );
-        return ResponseEntity.created(URI.create("/cars/" + car.id())).body(car);
+        URI location = ServletUriComponentsBuilder.fromCurrentRequest()
+                .path("/{id}")
+                .buildAndExpand(car.id())
+                .toUri();
+        return ResponseEntity.created(location).body(car);
     }
 
     @PutMapping("/{id}")

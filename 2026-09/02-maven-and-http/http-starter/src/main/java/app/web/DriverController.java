@@ -5,12 +5,16 @@ import app.web.dto.CreateDriverRequest;
 import app.web.dto.DriverResponse;
 import app.web.dto.UpdateDriverRequest;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Min;
 import org.springframework.http.ResponseEntity;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
 import java.net.URI;
 import java.util.List;
 
+@Validated
 @RestController
 @RequestMapping("/drivers")
 public class DriverController {
@@ -22,7 +26,7 @@ public class DriverController {
 
     @GetMapping
     public List<DriverResponse> list(
-            @RequestParam(required = false) Integer minAge,
+            @RequestParam(required = false) @Min(18) Integer minAge,
             @RequestParam(required = false) Boolean hasCar,
             @RequestParam(required = false) Boolean hasDeposit
     ) {
@@ -40,7 +44,11 @@ public class DriverController {
                 req.id(), req.name(), req.email(), req.age(),
                 req.experience(), req.hasDeposit()
         );
-        return ResponseEntity.created(URI.create("/drivers/" + driver.id())).body(driver);
+        URI location = ServletUriComponentsBuilder.fromCurrentRequest()
+                .path("/{id}")
+                .buildAndExpand(driver.id())
+                .toUri();
+        return ResponseEntity.created(location).body(driver);
     }
 
     @PutMapping("/{id}")

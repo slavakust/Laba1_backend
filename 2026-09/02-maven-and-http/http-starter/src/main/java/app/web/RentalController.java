@@ -8,6 +8,7 @@ import app.web.dto.ReturnResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
 import java.net.URI;
 import java.util.List;
@@ -34,7 +35,11 @@ public class RentalController {
     @PostMapping
     public ResponseEntity<RentalResponse> create(@Valid @RequestBody CreateRentalRequest req) {
         RentalResponse rental = rentalService.createRental(req.id(), req.carId(), req.driverId());
-        return ResponseEntity.created(URI.create("/rentals/" + rental.id())).body(rental);
+        URI location = ServletUriComponentsBuilder.fromCurrentRequest()
+                .path("/{id}")
+                .buildAndExpand(rental.id())
+                .toUri();
+        return ResponseEntity.created(location).body(rental);
     }
 
     @PostMapping("/{id}/return")

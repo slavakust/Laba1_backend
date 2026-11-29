@@ -11,13 +11,21 @@ import app.web.dto.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.time.Year;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 @Service
 public class RentalService {
+    private static final Pattern SAFE_ID = Pattern.compile("^[A-Za-z0-9_-]+$");
+    private static final Pattern VALID_EMAIL = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
+    private static final double MAX_MILEAGE = 10_000_000.0;
+    private static final double MAX_DISTANCE = 1_000_000.0;
+    private static final long MAX_HOURS = 10_000L;
+
     private final CarRepository carRepository;
     private final DriverRepository driverRepository;
     private final RentalRepository rentalRepository;
@@ -30,18 +38,20 @@ public class RentalService {
 
     @Transactional
     public CarResponse createCar(String id, String brand, String model, String plateNumber, Integer year, Double mileage, CarType type) {
-        if (brand == null || brand.isBlank()) throw new ValidationException("Brand cannot be blank");
-        if (model == null || model.isBlank()) throw new ValidationException("Model cannot be blank");
-        if (plateNumber == null || plateNumber.isBlank()) throw new ValidationException("Plate number cannot be blank");
+        if (brand == null || brand.isBlank() || brand.trim().length() > 100) throw new ValidationException("Brand must be non-blank up to 100 chars");
+        if (model == null || model.isBlank() || model.trim().length() > 100) throw new ValidationException("Model must be non-blank up to 100 chars");
+        if (plateNumber == null || plateNumber.isBlank() || plateNumber.trim().length() > 32) throw new ValidationException("Plate number must be non-blank up to 32 chars");
         if (type == null) throw new ValidationException("Car type must be ECONOMY or PREMIUM");
         if (year == null) throw new ValidationException("Production year is required");
-        if (mileage == null || mileage < 0) throw new ValidationException("Mileage cannot be negative");
+        if (mileage == null || !Double.isFinite(mileage) || mileage < 0 || mileage > MAX_MILEAGE) {
+            throw new ValidationException("Mileage must be finite between 0 and " + MAX_MILEAGE);
+        }
 
         int maxYear = Year.now().getValue() + 1;
         if (year < 1990 || year > maxYear) throw new ValidationException("Year must be between 1990 and " + maxYear);
 
-        String plate = plateNumber.trim().toUpperCase();
-        String carId = (id != null && !id.isBlank()) ? id.trim() : "car-" + UUID.randomUUID().toString().substring(0, 8);
+        String plate = plateNumber.trim().toUpperCase(Locale.ROOT);
+        String carId = resolveOrGenerateId(id);
 
         if (carRepository.existsById(carId)) {
             throw new ConflictException("Car with id " + carId + " already exists");
@@ -59,30 +69,37 @@ public class RentalService {
 
     @Transactional(readOnly = true)
     public CarResponse getCar(String id) {
-        if (id == null) throw new NotFoundException("Car null not found");
-        Car car = carRepository.findByIdWithDriver(id)
-                .orElseThrow(() -> new NotFoundException("Car " + id + " not found"));
+        String validId = requireExistingLookupId(id, "Car");
+        Car car = carRepository.findByIdWithDriver(validId)
+                .orElseThrow(() -> new NotFoundException("Car " + validId + " not found"));
         return toCarResponse(car);
     }
 
     @Transactional(readOnly = true)
     public List<CarResponse> listCars(CarType type, CarStatus status, Integer minYear, String modelQuery) {
-        return carRepository.findAllWithDriver().stream()
-                .filter(c -> type == null || c.getType() == type)
-                .filter(c -> status == null || c.getStatus() == status)
-                .filter(c -> minYear == null || c.getProductionYear() >= minYear)
-                .filter(c -> modelQuery == null || modelQuery.isBlank()
-                        || c.getModel().toLowerCase().contains(modelQuery.trim().toLowerCase())
-                        || c.getBrand().toLowerCase().contains(modelQuery.trim().toLowerCase()))
+        List<Class<? extends Car>> carClasses = switch (type) {
+            case ECONOMY -> List.of(EconomyCar.class);
+            case PREMIUM -> List.of(PremiumCar.class);
+            case null -> List.of(EconomyCar.class, PremiumCar.class);
+        };
+        List<CarStatus> statuses = (status == null)
+                ? List.of(CarStatus.AVAILABLE, CarStatus.RENTED)
+                : List.of(status);
+        int effectiveMinYear = (minYear != null) ? minYear : Integer.MIN_VALUE;
+        String pattern = (modelQuery == null || modelQuery.isBlank())
+                ? "%"
+                : "%" + modelQuery.trim().toLowerCase(Locale.ROOT) + "%";
+
+        return carRepository.findFilteredWithDriver(carClasses, statuses, effectiveMinYear, pattern).stream()
                 .map(this::toCarResponse)
                 .toList();
     }
 
     @Transactional
     public CarResponse updateCar(String id, String brand, String model, String plateNumber, Integer year, Double mileage) {
-        if (id == null) throw new NotFoundException("Car null not found");
-        Car car = carRepository.findByIdWithDriver(id)
-                .orElseThrow(() -> new NotFoundException("Car " + id + " not found"));
+        String validId = requireExistingLookupId(id, "Car");
+        Car car = carRepository.findByIdWithDriver(validId)
+                .orElseThrow(() -> new NotFoundException("Car " + validId + " not found"));
 
         if (car.getStatus() == CarStatus.RENTED) {
             throw new ConflictException("Cannot edit car while it is rented");
@@ -90,20 +107,20 @@ public class RentalService {
 
         String targetBrand = car.getBrand();
         if (brand != null) {
-            if (brand.isBlank()) throw new ValidationException("Brand cannot be blank");
+            if (brand.isBlank() || brand.trim().length() > 100) throw new ValidationException("Brand must be non-blank up to 100 chars");
             targetBrand = brand.trim();
         }
 
         String targetModel = car.getModel();
         if (model != null) {
-            if (model.isBlank()) throw new ValidationException("Model cannot be blank");
+            if (model.isBlank() || model.trim().length() > 100) throw new ValidationException("Model must be non-blank up to 100 chars");
             targetModel = model.trim();
         }
 
         String targetPlate = car.getPlateNumber();
         if (plateNumber != null) {
-            if (plateNumber.isBlank()) throw new ValidationException("Plate number cannot be blank");
-            String newPlate = plateNumber.trim().toUpperCase();
+            if (plateNumber.isBlank() || plateNumber.trim().length() > 32) throw new ValidationException("Plate number must be non-blank up to 32 chars");
+            String newPlate = plateNumber.trim().toUpperCase(Locale.ROOT);
             if (!newPlate.equalsIgnoreCase(car.getPlateNumber())) {
                 if (carRepository.existsByPlateNumberIgnoreCase(newPlate)) {
                     throw new ConflictException("Plate " + newPlate + " is already in use");
@@ -121,7 +138,9 @@ public class RentalService {
 
         double targetMileage = car.getMileage();
         if (mileage != null) {
-            if (mileage < 0) throw new ValidationException("Mileage cannot be negative");
+            if (!Double.isFinite(mileage) || mileage < 0 || mileage > MAX_MILEAGE) {
+                throw new ValidationException("Mileage must be finite between 0 and " + MAX_MILEAGE);
+            }
             targetMileage = mileage;
         }
 
@@ -136,27 +155,31 @@ public class RentalService {
 
     @Transactional
     public void deleteCar(String id) {
-        if (id == null) throw new NotFoundException("Car null not found");
-        Car car = carRepository.findByIdWithDriver(id)
-                .orElseThrow(() -> new NotFoundException("Car " + id + " not found"));
+        String validId = requireExistingLookupId(id, "Car");
+        Car car = carRepository.findByIdWithDriver(validId)
+                .orElseThrow(() -> new NotFoundException("Car " + validId + " not found"));
         if (car.getStatus() == CarStatus.RENTED) {
-            throw new ConflictException("Cannot delete rented car " + id);
+            throw new ConflictException("Cannot delete rented car " + validId);
         }
-        rentalRepository.deleteAllByCarId(id);
-        carRepository.deleteById(id);
+        if (rentalRepository.existsByCarId(validId)) {
+            throw new ConflictException("Cannot delete car " + validId + " with rental history");
+        }
+        carRepository.delete(car);
     }
 
     @Transactional
     public DriverResponse createDriver(String id, String name, String email, Integer age, Integer experience, Boolean hasDeposit) {
-        if (name == null || name.isBlank()) throw new ValidationException("Driver name cannot be blank");
-        if (email == null || !email.contains("@")) throw new ValidationException("Valid email is required");
-        if (age == null || age < 18) throw new ValidationException("Driver must be at least 18 years old");
+        if (name == null || name.isBlank() || name.trim().length() > 100) throw new ValidationException("Driver name must be non-blank up to 100 chars");
+        if (email == null || email.trim().length() > 150 || !VALID_EMAIL.matcher(email.trim()).matches()) {
+            throw new ValidationException("Valid email is required");
+        }
+        if (age == null || age < 18 || age > 120) throw new ValidationException("Driver age must be between 18 and 120");
         if (experience == null || experience < 0) throw new ValidationException("Experience cannot be negative");
         if (experience > (age - 16)) throw new ValidationException("Experience cannot exceed age minus 16");
         if (hasDeposit == null) throw new ValidationException("hasDeposit is required");
 
-        String normalizedEmail = email.trim().toLowerCase();
-        String driverId = (id != null && !id.isBlank()) ? id.trim() : "drv-" + UUID.randomUUID().toString().substring(0, 8);
+        String normalizedEmail = email.trim().toLowerCase(Locale.ROOT);
+        String driverId = resolveOrGenerateId(id);
 
         if (driverRepository.existsById(driverId)) {
             throw new ConflictException("Driver with id " + driverId + " already exists");
@@ -171,45 +194,50 @@ public class RentalService {
 
     @Transactional(readOnly = true)
     public DriverResponse getDriver(String id) {
-        if (id == null) throw new NotFoundException("Driver null not found");
-        Driver driver = driverRepository.findByIdWithDetails(id)
-                .orElseThrow(() -> new NotFoundException("Driver " + id + " not found"));
+        String validId = requireExistingLookupId(id, "Driver");
+        Driver driver = driverRepository.findByIdWithDetails(validId)
+                .orElseThrow(() -> new NotFoundException("Driver " + validId + " not found"));
         return toDriverResponse(driver);
     }
 
     @Transactional(readOnly = true)
     public List<DriverResponse> listDrivers(Integer minAge, Boolean hasCar, Boolean hasDeposit) {
-        return driverRepository.findAllWithDetails().stream()
-                .filter(d -> minAge == null || d.getAge() >= minAge)
-                .filter(d -> hasCar == null || ((d.getActiveCar() != null) == hasCar))
-                .filter(d -> hasDeposit == null || d.isHasDeposit() == hasDeposit)
+        int effectiveMinAge = (minAge != null) ? minAge : 0;
+        List<Boolean> depositValues = (hasDeposit == null) ? List.of(true, false) : List.of(hasDeposit);
+        boolean requireHasCar = Boolean.TRUE.equals(hasCar);
+        boolean requireNoCar = Boolean.FALSE.equals(hasCar);
+
+        return driverRepository.findFilteredWithDetails(effectiveMinAge, depositValues, requireHasCar, requireNoCar).stream()
                 .map(this::toDriverResponse)
                 .toList();
     }
 
     @Transactional
     public DriverResponse updateDriver(String id, String name, String email, Integer age, Integer experience, Boolean hasDeposit) {
-        if (id == null) throw new NotFoundException("Driver null not found");
-        Driver driver = driverRepository.findByIdWithDetails(id)
-                .orElseThrow(() -> new NotFoundException("Driver " + id + " not found"));
+        String validId = requireExistingLookupId(id, "Driver");
+        Driver driver = driverRepository.findByIdWithDetails(validId)
+                .orElseThrow(() -> new NotFoundException("Driver " + validId + " not found"));
 
         boolean ageChanged = age != null && age != driver.getAge();
         boolean expChanged = experience != null && experience != driver.getExperience();
         boolean depChanged = hasDeposit != null && hasDeposit != driver.isHasDeposit();
-        if (driver.getActiveCar() != null && (ageChanged || expChanged || depChanged)) {
+        boolean hasActiveRental = carRepository.existsByDriverId(validId) || rentalRepository.existsByDriverIdAndActiveTrue(validId);
+        if (hasActiveRental && (ageChanged || expChanged || depChanged)) {
             throw new ConflictException("Cannot change age, experience or deposit status while driver has an active rental");
         }
 
         String targetName = driver.getName();
         if (name != null) {
-            if (name.isBlank()) throw new ValidationException("Driver name cannot be blank");
+            if (name.isBlank() || name.trim().length() > 100) throw new ValidationException("Driver name must be non-blank up to 100 chars");
             targetName = name.trim();
         }
 
         String targetEmail = driver.getEmail();
         if (email != null) {
-            if (!email.contains("@")) throw new ValidationException("Valid email is required");
-            String newEmail = email.trim().toLowerCase();
+            if (email.trim().length() > 150 || !VALID_EMAIL.matcher(email.trim()).matches()) {
+                throw new ValidationException("Valid email is required");
+            }
+            String newEmail = email.trim().toLowerCase(Locale.ROOT);
             if (!newEmail.equalsIgnoreCase(driver.getEmail())) {
                 if (driverRepository.existsByEmailIgnoreCase(newEmail)) {
                     throw new ConflictException("Email " + newEmail + " already registered");
@@ -220,7 +248,7 @@ public class RentalService {
 
         int targetAge = age != null ? age : driver.getAge();
         int targetExp = experience != null ? experience : driver.getExperience();
-        if (targetAge < 18) throw new ValidationException("Age must be >= 18");
+        if (targetAge < 18 || targetAge > 120) throw new ValidationException("Age must be between 18 and 120");
         if (targetExp < 0 || targetExp > (targetAge - 16)) throw new ValidationException("Experience cannot exceed age minus 16");
 
         boolean targetDeposit = hasDeposit != null ? hasDeposit : driver.isHasDeposit();
@@ -236,14 +264,16 @@ public class RentalService {
 
     @Transactional
     public void deleteDriver(String id) {
-        if (id == null) throw new NotFoundException("Driver null not found");
-        Driver driver = driverRepository.findByIdWithDetails(id)
-                .orElseThrow(() -> new NotFoundException("Driver " + id + " not found"));
-        if (driver.getActiveCar() != null) {
+        String validId = requireExistingLookupId(id, "Driver");
+        Driver driver = driverRepository.findById(validId)
+                .orElseThrow(() -> new NotFoundException("Driver " + validId + " not found"));
+        if (carRepository.existsByDriverId(validId) || rentalRepository.existsByDriverIdAndActiveTrue(validId)) {
             throw new ConflictException("Cannot delete driver with active car rental");
         }
-        rentalRepository.deleteAllByDriverId(id);
-        driverRepository.deleteById(id);
+        if (rentalRepository.existsByDriverId(validId)) {
+            throw new ConflictException("Cannot delete driver " + validId + " with rental history");
+        }
+        driverRepository.delete(driver);
     }
 
     @Transactional
@@ -264,14 +294,9 @@ public class RentalService {
     }
 
     private Rental createRentalInternal(String rentalId, String carId, String driverId) {
-        if (carId == null || carId.isBlank()) throw new ValidationException("carId is required");
-        if (driverId == null || driverId.isBlank()) throw new ValidationException("driverId is required");
-
-        String trimmedCarId = carId.trim();
-        String trimmedDriverId = driverId.trim();
-        String effRentalId = (rentalId != null && !rentalId.isBlank())
-                ? rentalId.trim()
-                : "rent-" + UUID.randomUUID().toString().substring(0, 8);
+        String trimmedCarId = requireExistingLookupId(carId, "Car");
+        String trimmedDriverId = requireExistingLookupId(driverId, "Driver");
+        String effRentalId = resolveOrGenerateId(rentalId);
 
         if (rentalRepository.existsById(effRentalId)) {
             throw new ConflictException("Rental with id " + effRentalId + " already exists");
@@ -279,14 +304,14 @@ public class RentalService {
 
         Car car = carRepository.findByIdWithDriver(trimmedCarId)
                 .orElseThrow(() -> new NotFoundException("Car " + trimmedCarId + " not found"));
-        Driver driver = driverRepository.findByIdWithDetails(trimmedDriverId)
+        Driver driver = driverRepository.findById(trimmedDriverId)
                 .orElseThrow(() -> new NotFoundException("Driver " + trimmedDriverId + " not found"));
 
         if (car.getStatus() == CarStatus.RENTED) {
             throw new ConflictException("Car " + trimmedCarId + " is already rented");
         }
-        if (driver.getActiveCar() != null) {
-            throw new ConflictException("Driver " + trimmedDriverId + " already rents car " + driver.getActiveCar().getId());
+        if (carRepository.existsByDriverId(trimmedDriverId) || rentalRepository.existsByDriverIdAndActiveTrue(trimmedDriverId)) {
+            throw new ConflictException("Driver " + trimmedDriverId + " already has an active rental");
         }
 
         car.validateDriver(driver);
@@ -299,42 +324,67 @@ public class RentalService {
 
         carRepository.save(car);
         driverRepository.save(driver);
-        Rental saved = rentalRepository.save(rental);
-        driver.getRentals().add(0, saved);
-        return saved;
+        return rentalRepository.save(rental);
     }
 
     @Transactional
     public ReturnResponse returnCar(String carId, Long hours, Double distance) {
-        if (carId == null) throw new NotFoundException("Car null not found");
+        String validCarId = requireExistingLookupId(carId, "Car");
+        Car car = carRepository.findByIdWithDriver(validCarId)
+                .orElseThrow(() -> new NotFoundException("Car " + validCarId + " not found"));
+        if (car.getStatus() != CarStatus.RENTED) {
+            throw new ConflictException("Car " + validCarId + " is not currently rented");
+        }
+        Rental rental = rentalRepository.findFirstByCarIdAndActiveTrue(validCarId)
+                .orElseThrow(() -> new ConflictException("Active rental not found for car " + validCarId));
+        return completeRentalReturn(car, rental, hours, distance);
+    }
+
+    @Transactional
+    public ReturnResponse returnRentalById(String rentalId, Long hours, Double distance) {
+        String validRentalId = requireExistingLookupId(rentalId, "Rental");
+        Rental rental = rentalRepository.findByIdWithDetails(validRentalId)
+                .orElseThrow(() -> new NotFoundException("Rental " + validRentalId + " not found"));
+        if (!rental.isActive()) {
+            throw new ConflictException("Rental " + validRentalId + " is already completed");
+        }
+        Car car = rental.getCar();
+        if (car.getStatus() != CarStatus.RENTED) {
+            throw new ConflictException("Car " + car.getId() + " is not currently rented");
+        }
+        return completeRentalReturn(car, rental, hours, distance);
+    }
+
+    private ReturnResponse completeRentalReturn(Car car, Rental rental, Long hours, Double distance) {
         long effectiveHours = (hours != null) ? hours : 1L;
         double effectiveDistance = (distance != null) ? distance : 0.0;
 
-        if (effectiveHours <= 0) throw new ValidationException("Hours must be > 0");
-        if (effectiveDistance < 0) throw new ValidationException("Distance cannot be negative");
+        if (effectiveHours <= 0 || effectiveHours > MAX_HOURS) {
+            throw new ValidationException("Hours must be between 1 and " + MAX_HOURS);
+        }
+        if (!Double.isFinite(effectiveDistance) || effectiveDistance < 0 || effectiveDistance > MAX_DISTANCE) {
+            throw new ValidationException("Distance must be finite between 0 and " + MAX_DISTANCE);
+        }
 
-        Car car = carRepository.findByIdWithDriver(carId)
-                .orElseThrow(() -> new NotFoundException("Car " + carId + " not found"));
-        if (car.getStatus() != CarStatus.RENTED) {
-            throw new ConflictException("Car " + carId + " is not currently rented");
+        double totalCost = car.calculateCost(effectiveHours, effectiveDistance);
+        double updatedMileage = car.getMileage() + effectiveDistance;
+        if (!Double.isFinite(updatedMileage) || updatedMileage > MAX_MILEAGE) {
+            throw new ValidationException("Resulting mileage exceeds maximum limit");
         }
 
         Driver driver = car.getDriver();
-        String driverId = driver != null ? driver.getId() : null;
-        double totalCost = car.calculateCost(effectiveHours, effectiveDistance);
+        String driverId = driver != null ? driver.getId() : rental.getDriver().getId();
 
-        car.setMileage(car.getMileage() + effectiveDistance);
+        car.setMileage(updatedMileage);
         car.setStatus(CarStatus.AVAILABLE);
         car.setDriver(null);
         carRepository.save(car);
 
-        Rental rental = rentalRepository.findFirstByCarIdAndActiveTrue(carId)
-                .orElseThrow(() -> new ConflictException("Active rental not found for car " + carId));
         rental.setHours(effectiveHours);
         rental.setDistance(effectiveDistance);
         rental.setTotalCost(totalCost);
         rental.setActive(false);
-        rental.setEndedAt(LocalDateTime.now());
+        rental.setEndedAt(Instant.now());
         rentalRepository.save(rental);
 
         return new ReturnResponse(
@@ -347,31 +397,37 @@ public class RentalService {
         );
     }
 
-    @Transactional
-    public ReturnResponse returnRentalById(String rentalId, Long hours, Double distance) {
-        if (rentalId == null) throw new NotFoundException("Rental null not found");
-        Rental rental = rentalRepository.findByIdWithDetails(rentalId)
-                .orElseThrow(() -> new NotFoundException("Rental " + rentalId + " not found"));
-        if (!rental.isActive()) {
-            throw new ConflictException("Rental " + rentalId + " is already completed");
-        }
-        return returnCar(rental.getCar().getId(), hours, distance);
-    }
-
     @Transactional(readOnly = true)
     public List<RentalResponse> listRentals(Boolean active) {
-        return rentalRepository.findAllWithDetails().stream()
-                .filter(r -> active == null || r.isActive() == active)
+        List<Boolean> activeValues = (active == null) ? List.of(true, false) : List.of(active);
+        return rentalRepository.findFilteredWithDetails(activeValues).stream()
                 .map(this::toRentalResponse)
                 .toList();
     }
 
     @Transactional(readOnly = true)
     public RentalResponse getRental(String id) {
-        if (id == null) throw new NotFoundException("Rental null not found");
-        Rental rental = rentalRepository.findByIdWithDetails(id)
-                .orElseThrow(() -> new NotFoundException("Rental " + id + " not found"));
+        String validId = requireExistingLookupId(id, "Rental");
+        Rental rental = rentalRepository.findByIdWithDetails(validId)
+                .orElseThrow(() -> new NotFoundException("Rental " + validId + " not found"));
         return toRentalResponse(rental);
+    }
+
+    private String resolveOrGenerateId(String id) {
+        if (id == null || id.isBlank()) {
+            return UUID.randomUUID().toString();
+        }
+        if (id.length() > 64 || !SAFE_ID.matcher(id).matches()) {
+            throw new ValidationException("ID must contain only letters, digits, '-' or '_' up to 64 chars");
+        }
+        return id;
+    }
+
+    private String requireExistingLookupId(String id, String entityName) {
+        if (id == null || id.isBlank()) {
+            throw new ValidationException(entityName + " id is required");
+        }
+        return id.trim();
     }
 
     private CarSummary toCarSummary(Car car) {
