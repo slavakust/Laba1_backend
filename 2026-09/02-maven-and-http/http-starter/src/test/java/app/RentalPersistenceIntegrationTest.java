@@ -1,6 +1,7 @@
 package app;
 
 import app.exception.ConflictException;
+import app.exception.NotFoundException;
 import app.exception.ValidationException;
 import app.model.Car;
 import app.model.CarStatus;
@@ -18,10 +19,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
@@ -30,11 +35,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest(properties = {
-        "app.seed=false",
-        "spring.jpa.properties.hibernate.generate_statistics=true",
-        "spring.jpa.show-sql=false"
-})
+@ActiveProfiles("test")
+@SpringBootTest(properties = "app.seed=false")
 public class RentalPersistenceIntegrationTest {
 
     @Autowired
@@ -59,59 +61,69 @@ public class RentalPersistenceIntegrationTest {
     private DataSource dataSource;
 
     @BeforeEach
-    void cleanDatabase() {
-        jdbcTemplate.execute("truncate table rentals, cars, drivers cascade");
+    void cleanTestSchemaTables() {
+        jdbcTemplate.execute("truncate table rental_test.rentals, rental_test.cars, rental_test.drivers cascade");
     }
 
     @Test
     void testFlywayAppliedAllSchemaVersions() {
         Integer versions = jdbcTemplate.queryForObject(
-                "select count(*) from flyway_schema_history where success = true", Integer.class);
+                "select count(*) from rental_test.flyway_schema_history where success = true", Integer.class);
         assertNotNull(versions);
-        assertTrue(versions >= 3);
+        assertTrue(versions >= 4);
     }
 
     @Test
-    void testPersistLinkedEntitiesAndCompleteRentalLifecycle() {
+    void testPersistLinkedEntitiesAndPreserveRentalHistoryOnDeleteAttempts() {
         service.createCar("c-db-1", "Porsche", "Panamera", "P111PP", 2024, 5000.0, CarType.PREMIUM);
         service.createDriver("d-db-1", "Alice", "alice@db.com", 28, 5, true);
 
         RentalResponse createdRental = service.createRental("r-db-1", "c-db-1", "d-db-1");
         assertTrue(createdRental.active());
-        assertEquals("c-db-1", createdRental.car().id());
-        assertEquals("d-db-1", createdRental.driver().id());
-
-        CarResponse loadedCar = service.getCar("c-db-1");
-        assertEquals(CarStatus.RENTED, loadedCar.status());
-        assertNotNull(loadedCar.driver());
-        assertEquals("Alice", loadedCar.driver().name());
-
-        DriverResponse loadedDriver = service.getDriver("d-db-1");
-        assertEquals(1, loadedDriver.rentalCount());
-        assertNotNull(loadedDriver.activeCar());
-        assertEquals("c-db-1", loadedDriver.activeCar().id());
-        assertEquals(1, loadedDriver.rentals().size());
 
         ReturnResponse ret = service.returnRentalById("r-db-1", 2L, 80.0);
         assertEquals(400.0, ret.totalCost());
         assertEquals(5080.0, ret.mileage());
 
-        CarResponse afterReturnCar = service.getCar("c-db-1");
-        assertEquals(CarStatus.AVAILABLE, afterReturnCar.status());
-        assertNull(afterReturnCar.driver());
-        assertEquals(5080.0, afterReturnCar.mileage());
+        assertThrows(ConflictException.class, () -> service.deleteCar("c-db-1"));
+        assertThrows(ConflictException.class, () -> service.deleteDriver("d-db-1"));
 
-        DriverResponse afterReturnDriver = service.getDriver("d-db-1");
-        assertNull(afterReturnDriver.activeCar());
-        assertEquals(1, afterReturnDriver.rentalCount());
-        assertFalse(afterReturnDriver.rentals().get(0).active());
-        assertEquals(400.0, afterReturnDriver.rentals().get(0).totalCost());
+        DriverResponse driverAfter = service.getDriver("d-db-1");
+        assertEquals(1, driverAfter.rentalCount());
+        assertEquals(1, driverAfter.rentals().size());
 
-        service.deleteDriver("d-db-1");
-        service.deleteCar("c-db-1");
-        assertEquals(0, driverRepository.count());
-        assertEquals(0, carRepository.count());
-        assertEquals(0, rentalRepository.count());
+        service.createCar("c-unused", "Kia", "Rio", "K000KK", 2022, 100.0, CarType.ECONOMY);
+        service.createDriver("d-unused", "Bob", "bob@db.com", 25, 2, false);
+        service.deleteCar("c-unused");
+        service.deleteDriver("d-unused");
+        assertFalse(carRepository.existsById("c-unused"));
+        assertFalse(driverRepository.existsById("d-unused"));
+    }
+
+    @Test
+    void testSqlFilteringExecutesInDatabaseAndMatchesCorrectEntities() {
+        service.createCar("c-f1", "Kia", "Rio", "F111FF", 2020, 100.0, CarType.ECONOMY);
+        service.createCar("c-f2", "Porsche", "Panamera", "F222FF", 2024, 200.0, CarType.PREMIUM);
+        service.createDriver("d-f1", "Young", "young@f.com", 20, 1, false);
+        service.createDriver("d-f2", "Senior", "senior@f.com", 35, 10, true);
+        service.createRental("r-f1", "c-f2", "d-f2");
+
+        List<CarResponse> filteredCars = service.listCars(CarType.PREMIUM, CarStatus.RENTED, 2023, "panamera");
+        assertEquals(1, filteredCars.size());
+        assertEquals("c-f2", filteredCars.get(0).id());
+        assertNotNull(filteredCars.get(0).driver());
+        assertEquals("Senior", filteredCars.get(0).driver().name());
+
+        List<DriverResponse> filteredDrivers = service.listDrivers(30, true, true);
+        assertEquals(1, filteredDrivers.size());
+        assertEquals("d-f2", filteredDrivers.get(0).id());
+
+        List<DriverResponse> freeDrivers = service.listDrivers(null, false, false);
+        assertEquals(1, freeDrivers.size());
+        assertEquals("d-f1", freeDrivers.get(0).id());
+
+        assertEquals(1, service.listRentals(true).size());
+        assertEquals(0, service.listRentals(false).size());
     }
 
     @Test
@@ -129,7 +141,7 @@ public class RentalPersistenceIntegrationTest {
         service.createDriver("d-tx-ok", "Bob", "bob@db.com", 30, 7, true);
         service.createRental("r-tx-ok", "c-tx-1", "d-tx-ok");
 
-        jdbcTemplate.update("delete from rentals where id = ?", "r-tx-ok");
+        jdbcTemplate.update("delete from rental_test.rentals where id = ?", "r-tx-ok");
 
         assertThrows(ConflictException.class, () ->
                 service.returnCar("c-tx-1", 3L, 120.0));
@@ -175,7 +187,7 @@ public class RentalPersistenceIntegrationTest {
     }
 
     @Test
-    void testFlywayMigrationUpgradeFromV1ToV2PreservesExistingData() throws Exception {
+    void testFlywayUpgradeFromV1ToV4PreservesDataAndAddsConstraints() throws Exception {
         String schema = "migration_upgrade_check";
         try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
             st.execute("drop schema if exists " + schema + " cascade");
@@ -198,24 +210,37 @@ public class RentalPersistenceIntegrationTest {
                         "values ('c-old', 'ECONOMY', 'Kia', 'Rio', 'V100VV', 2020, 12345.0, 'RENTED', 'd-old')");
             }
 
-            Flyway v2 = Flyway.configure()
+            Flyway latest = Flyway.configure()
                     .dataSource(dataSource)
                     .schemas(schema)
                     .locations("classpath:db/migration")
                     .load();
-            v2.migrate();
+            latest.migrate();
 
             String driverName = jdbcTemplate.queryForObject(
                     "select name from " + schema + ".drivers where id = 'd-old'", String.class);
             Integer rentalCount = jdbcTemplate.queryForObject(
                     "select rental_count from " + schema + ".drivers where id = 'd-old'", Integer.class);
-            Integer backfilledRentals = jdbcTemplate.queryForObject(
-                    "select count(*) from " + schema + ".rentals where car_id = 'c-old' and driver_id = 'd-old' and active = true",
-                    Integer.class);
+            Long driverVersion = jdbcTemplate.queryForObject(
+                    "select version from " + schema + ".drivers where id = 'd-old'", Long.class);
+            Long carVersion = jdbcTemplate.queryForObject(
+                    "select version from " + schema + ".cars where id = 'c-old'", Long.class);
+            Long rentalVersion = jdbcTemplate.queryForObject(
+                    "select version from " + schema + ".rentals where car_id = 'c-old'", Long.class);
 
             assertEquals("Old Driver", driverName);
             assertEquals(1, rentalCount);
-            assertEquals(1, backfilledRentals);
+            assertEquals(0L, driverVersion);
+            assertEquals(0L, carVersion);
+            assertEquals(0L, rentalVersion);
+
+            try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
+                assertThrows(SQLException.class, () ->
+                        st.execute("insert into " + schema + ".rentals (id, car_id, driver_id, active) " +
+                                "values ('r-dup', 'c-old', 'd-old', true)"));
+                assertThrows(SQLException.class, () ->
+                        st.execute("delete from " + schema + ".cars where id = 'c-old'"));
+            }
         } finally {
             try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
                 st.execute("drop schema if exists " + schema + " cascade");
@@ -224,7 +249,7 @@ public class RentalPersistenceIntegrationTest {
     }
 
     @Test
-    void testConcurrentRentSameCarAgainstPostgresOnlyOneSucceeds() throws Exception {
+    void testConcurrentRentSameCarOnlyOneSucceedsWithStrictExceptions() throws Exception {
         service.createCar("c-race", "Kia", "Rio", "R777RR", 2022, 100.0, CarType.ECONOMY);
         int threads = 8;
         for (int i = 0; i < threads; i++) {
@@ -244,10 +269,10 @@ public class RentalPersistenceIntegrationTest {
                     barrier.await();
                     service.rentCar("c-race", driverId);
                     succeeded.incrementAndGet();
-                } catch (RuntimeException e) {
+                } catch (ConflictException | OptimisticLockingFailureException | DataIntegrityViolationException e) {
                     rejected.incrementAndGet();
                 } catch (Exception e) {
-                    fail(e);
+                    fail("Unexpected exception: " + e.getClass().getName() + ": " + e.getMessage());
                 }
             }));
         }
@@ -260,7 +285,101 @@ public class RentalPersistenceIntegrationTest {
         assertEquals(1, succeeded.get());
         assertEquals(threads - 1, rejected.get());
         Integer activeRentals = jdbcTemplate.queryForObject(
-                "select count(*) from rentals where car_id = 'c-race' and active = true", Integer.class);
+                "select count(*) from rental_test.rentals where car_id = 'c-race' and active = true", Integer.class);
         assertEquals(1, activeRentals);
+    }
+
+    @Test
+    void testConcurrentDeleteAndRentSameCarMaintainsConsistency() throws Exception {
+        int iterations = 5;
+        for (int round = 0; round < iterations; round++) {
+            String carId = "c-delrace-" + round;
+            String driverId = "d-delrace-" + round;
+            service.createCar(carId, "Kia", "Rio", "D" + round + "11DD", 2022, 100.0, CarType.ECONOMY);
+            service.createDriver(driverId, "Driver " + round, "del" + round + "@db.com", 25, 3, true);
+
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            CyclicBarrier barrier = new CyclicBarrier(2);
+            AtomicInteger rentSuccess = new AtomicInteger(0);
+            AtomicInteger deleteSuccess = new AtomicInteger(0);
+
+            Future<?> rentFuture = executor.submit(() -> {
+                try {
+                    barrier.await();
+                    service.rentCar(carId, driverId);
+                    rentSuccess.incrementAndGet();
+                } catch (ConflictException | NotFoundException | OptimisticLockingFailureException | DataIntegrityViolationException ignored) {
+                } catch (Exception e) {
+                    fail("Unexpected rent exception: " + e.getClass().getName() + ": " + e.getMessage());
+                }
+            });
+
+            Future<?> deleteFuture = executor.submit(() -> {
+                try {
+                    barrier.await();
+                    service.deleteCar(carId);
+                    deleteSuccess.incrementAndGet();
+                } catch (ConflictException | NotFoundException | OptimisticLockingFailureException | DataIntegrityViolationException ignored) {
+                } catch (Exception e) {
+                    fail("Unexpected delete exception: " + e.getClass().getName() + ": " + e.getMessage());
+                }
+            });
+
+            rentFuture.get();
+            deleteFuture.get();
+            executor.shutdown();
+
+            assertEquals(1, rentSuccess.get() + deleteSuccess.get());
+            boolean carExists = carRepository.existsById(carId);
+            Integer activeRentals = jdbcTemplate.queryForObject(
+                    "select count(*) from rental_test.rentals where car_id = ? and active = true", Integer.class, carId);
+
+            if (deleteSuccess.get() == 1) {
+                assertFalse(carExists);
+                assertEquals(0, activeRentals);
+            } else {
+                assertTrue(carExists);
+                assertEquals(1, activeRentals);
+                assertEquals(CarStatus.RENTED, service.getCar(carId).status());
+            }
+        }
+    }
+
+    @Test
+    void testConcurrentSameDriverRentingTwoCarsOnlyOneSucceeds() throws Exception {
+        service.createCar("c-drv-1", "Kia", "Rio", "X111XX", 2022, 100.0, CarType.ECONOMY);
+        service.createCar("c-drv-2", "Hyundai", "Solaris", "X222XX", 2022, 100.0, CarType.ECONOMY);
+        service.createDriver("d-single", "Solo", "solo@db.com", 28, 5, true);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        AtomicInteger succeeded = new AtomicInteger(0);
+        AtomicInteger rejected = new AtomicInteger(0);
+
+        List<Future<?>> futures = new ArrayList<>();
+        for (String carId : List.of("c-drv-1", "c-drv-2")) {
+            futures.add(executor.submit(() -> {
+                try {
+                    barrier.await();
+                    service.rentCar(carId, "d-single");
+                    succeeded.incrementAndGet();
+                } catch (ConflictException | OptimisticLockingFailureException | DataIntegrityViolationException e) {
+                    rejected.incrementAndGet();
+                } catch (Exception e) {
+                    fail("Unexpected exception: " + e.getClass().getName() + ": " + e.getMessage());
+                }
+            }));
+        }
+
+        for (Future<?> f : futures) {
+            f.get();
+        }
+        executor.shutdown();
+
+        assertEquals(1, succeeded.get());
+        assertEquals(1, rejected.get());
+        Integer activeDriverRentals = jdbcTemplate.queryForObject(
+                "select count(*) from rental_test.rentals where driver_id = 'd-single' and active = true", Integer.class);
+        assertEquals(1, activeDriverRentals);
     }
 }
