@@ -1,5 +1,6 @@
 package app.web;
 
+import app.security.UserPrincipal;
 import app.service.RentalService;
 import app.web.dto.CreateRentalRequest;
 import app.web.dto.RentalResponse;
@@ -7,6 +8,7 @@ import app.web.dto.ReturnRequest;
 import app.web.dto.ReturnResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
@@ -23,18 +25,24 @@ public class RentalController {
     }
 
     @GetMapping
-    public List<RentalResponse> list(@RequestParam(required = false) Boolean active) {
-        return rentalService.listRentals(active);
+    public List<RentalResponse> list(
+            @RequestParam(required = false) Boolean active,
+            @AuthenticationPrincipal UserPrincipal principal
+    ) {
+        return rentalService.listRentals(active, principal.toCurrentUser());
     }
 
     @GetMapping("/{id}")
-    public RentalResponse get(@PathVariable String id) {
-        return rentalService.getRental(id);
+    public RentalResponse get(@PathVariable String id, @AuthenticationPrincipal UserPrincipal principal) {
+        return rentalService.getRental(id, principal.toCurrentUser());
     }
 
     @PostMapping
-    public ResponseEntity<RentalResponse> create(@Valid @RequestBody CreateRentalRequest req) {
-        RentalResponse rental = rentalService.createRental(req.id(), req.carId(), req.driverId());
+    public ResponseEntity<RentalResponse> create(
+            @Valid @RequestBody CreateRentalRequest req,
+            @AuthenticationPrincipal UserPrincipal principal
+    ) {
+        RentalResponse rental = rentalService.createRental(req.id(), req.carId(), req.driverId(), principal.toCurrentUser());
         URI location = ServletUriComponentsBuilder.fromCurrentRequest()
                 .path("/{id}")
                 .buildAndExpand(rental.id())
@@ -43,9 +51,13 @@ public class RentalController {
     }
 
     @PostMapping("/{id}/return")
-    public ReturnResponse returnRental(@PathVariable String id, @Valid @RequestBody(required = false) ReturnRequest req) {
+    public ReturnResponse returnRental(
+            @PathVariable String id,
+            @Valid @RequestBody(required = false) ReturnRequest req,
+            @AuthenticationPrincipal UserPrincipal principal
+    ) {
         Long hours = req != null ? req.hours() : null;
         Double distance = req != null ? req.distance() : null;
-        return rentalService.returnRentalById(id, hours, distance);
+        return rentalService.returnRentalById(id, hours, distance, principal.toCurrentUser());
     }
 }

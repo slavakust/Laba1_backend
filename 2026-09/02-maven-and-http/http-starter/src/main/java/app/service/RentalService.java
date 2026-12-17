@@ -1,12 +1,15 @@
 package app.service;
 
 import app.exception.ConflictException;
+import app.exception.ForbiddenException;
 import app.exception.NotFoundException;
 import app.exception.ValidationException;
 import app.model.*;
 import app.repository.CarRepository;
 import app.repository.DriverRepository;
 import app.repository.RentalRepository;
+import app.repository.UserRepository;
+import app.security.CurrentUser;
 import app.web.dto.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,15 +32,23 @@ public class RentalService {
     private final CarRepository carRepository;
     private final DriverRepository driverRepository;
     private final RentalRepository rentalRepository;
+    private final UserRepository userRepository;
 
-    public RentalService(CarRepository carRepository, DriverRepository driverRepository, RentalRepository rentalRepository) {
+    public RentalService(
+            CarRepository carRepository,
+            DriverRepository driverRepository,
+            RentalRepository rentalRepository,
+            UserRepository userRepository
+    ) {
         this.carRepository = carRepository;
         this.driverRepository = driverRepository;
         this.rentalRepository = rentalRepository;
+        this.userRepository = userRepository;
     }
 
     @Transactional
-    public CarResponse createCar(String id, String brand, String model, String plateNumber, Integer year, Double mileage, CarType type) {
+    public CarResponse createCar(String id, String brand, String model, String plateNumber, Integer year, Double mileage, CarType type, CurrentUser currentUser) {
+        requireAdmin(currentUser);
         if (brand == null || brand.isBlank() || brand.trim().length() > 100) throw new ValidationException("Brand must be non-blank up to 100 chars");
         if (model == null || model.isBlank() || model.trim().length() > 100) throw new ValidationException("Model must be non-blank up to 100 chars");
         if (plateNumber == null || plateNumber.isBlank() || plateNumber.trim().length() > 32) throw new ValidationException("Plate number must be non-blank up to 32 chars");
@@ -64,19 +75,21 @@ public class RentalService {
                 ? new PremiumCar(carId, brand.trim(), model.trim(), plate, year, mileage)
                 : new EconomyCar(carId, brand.trim(), model.trim(), plate, year, mileage);
 
-        return toCarResponse(carRepository.save(car));
+        return toCarResponse(carRepository.save(car), currentUser);
     }
 
     @Transactional(readOnly = true)
-    public CarResponse getCar(String id) {
+    public CarResponse getCar(String id, CurrentUser currentUser) {
+        requireAuthenticated(currentUser);
         String validId = requireExistingLookupId(id, "Car");
         Car car = carRepository.findByIdWithDriver(validId)
                 .orElseThrow(() -> new NotFoundException("Car " + validId + " not found"));
-        return toCarResponse(car);
+        return toCarResponse(car, currentUser);
     }
 
     @Transactional(readOnly = true)
-    public List<CarResponse> listCars(CarType type, CarStatus status, Integer minYear, String modelQuery) {
+    public List<CarResponse> listCars(CarType type, CarStatus status, Integer minYear, String modelQuery, CurrentUser currentUser) {
+        requireAuthenticated(currentUser);
         List<Class<? extends Car>> carClasses = switch (type) {
             case ECONOMY -> List.of(EconomyCar.class);
             case PREMIUM -> List.of(PremiumCar.class);
@@ -91,12 +104,13 @@ public class RentalService {
                 : "%" + modelQuery.trim().toLowerCase(Locale.ROOT) + "%";
 
         return carRepository.findFilteredWithDriver(carClasses, statuses, effectiveMinYear, pattern).stream()
-                .map(this::toCarResponse)
+                .map(car -> toCarResponse(car, currentUser))
                 .toList();
     }
 
     @Transactional
-    public CarResponse updateCar(String id, String brand, String model, String plateNumber, Integer year, Double mileage) {
+    public CarResponse updateCar(String id, String brand, String model, String plateNumber, Integer year, Double mileage, CurrentUser currentUser) {
+        requireAdmin(currentUser);
         String validId = requireExistingLookupId(id, "Car");
         Car car = carRepository.findByIdWithDriver(validId)
                 .orElseThrow(() -> new NotFoundException("Car " + validId + " not found"));
@@ -150,11 +164,12 @@ public class RentalService {
         car.setProductionYear(targetYear);
         car.setMileage(targetMileage);
 
-        return toCarResponse(carRepository.save(car));
+        return toCarResponse(carRepository.save(car), currentUser);
     }
 
     @Transactional
-    public void deleteCar(String id) {
+    public void deleteCar(String id, CurrentUser currentUser) {
+        requireAdmin(currentUser);
         String validId = requireExistingLookupId(id, "Car");
         Car car = carRepository.findByIdWithDriver(validId)
                 .orElseThrow(() -> new NotFoundException("Car " + validId + " not found"));
@@ -168,7 +183,8 @@ public class RentalService {
     }
 
     @Transactional
-    public DriverResponse createDriver(String id, String name, String email, Integer age, Integer experience, Boolean hasDeposit) {
+    public DriverResponse createDriver(String id, String name, String email, Integer age, Integer experience, Boolean hasDeposit, CurrentUser currentUser) {
+        requireAuthenticated(currentUser);
         if (name == null || name.isBlank() || name.trim().length() > 100) throw new ValidationException("Driver name must be non-blank up to 100 chars");
         if (email == null || email.trim().length() > 150 || !VALID_EMAIL.matcher(email.trim()).matches()) {
             throw new ValidationException("Valid email is required");
@@ -188,35 +204,46 @@ public class RentalService {
             throw new ConflictException("Driver with email " + normalizedEmail + " already exists");
         }
 
-        Driver driver = new Driver(driverId, name.trim(), normalizedEmail, age, experience, hasDeposit);
+        UserAccount owner = userRepository.findById(currentUser.id())
+                .orElseThrow(() -> new NotFoundException("User " + currentUser.id() + " not found"));
+
+        Driver driver = new Driver(driverId, name.trim(), normalizedEmail, age, experience, hasDeposit, owner);
         return toDriverResponse(driverRepository.save(driver));
     }
 
     @Transactional(readOnly = true)
-    public DriverResponse getDriver(String id) {
+    public DriverResponse getDriver(String id, CurrentUser currentUser) {
+        requireAuthenticated(currentUser);
         String validId = requireExistingLookupId(id, "Driver");
         Driver driver = driverRepository.findByIdWithDetails(validId)
                 .orElseThrow(() -> new NotFoundException("Driver " + validId + " not found"));
+        requireDriverAccess(driver, currentUser);
         return toDriverResponse(driver);
     }
 
     @Transactional(readOnly = true)
-    public List<DriverResponse> listDrivers(Integer minAge, Boolean hasCar, Boolean hasDeposit) {
+    public List<DriverResponse> listDrivers(Integer minAge, Boolean hasCar, Boolean hasDeposit, CurrentUser currentUser) {
+        requireAuthenticated(currentUser);
         int effectiveMinAge = (minAge != null) ? minAge : 0;
         List<Boolean> depositValues = (hasDeposit == null) ? List.of(true, false) : List.of(hasDeposit);
         boolean requireHasCar = Boolean.TRUE.equals(hasCar);
         boolean requireNoCar = Boolean.FALSE.equals(hasCar);
 
-        return driverRepository.findFilteredWithDetails(effectiveMinAge, depositValues, requireHasCar, requireNoCar).stream()
+        return driverRepository.findFilteredWithDetails(
+                        effectiveMinAge, depositValues, requireHasCar, requireNoCar,
+                        currentUser.isAdmin(), currentUser.id()
+                ).stream()
                 .map(this::toDriverResponse)
                 .toList();
     }
 
     @Transactional
-    public DriverResponse updateDriver(String id, String name, String email, Integer age, Integer experience, Boolean hasDeposit) {
+    public DriverResponse updateDriver(String id, String name, String email, Integer age, Integer experience, Boolean hasDeposit, CurrentUser currentUser) {
+        requireAuthenticated(currentUser);
         String validId = requireExistingLookupId(id, "Driver");
         Driver driver = driverRepository.findByIdWithDetails(validId)
                 .orElseThrow(() -> new NotFoundException("Driver " + validId + " not found"));
+        requireDriverAccess(driver, currentUser);
 
         boolean ageChanged = age != null && age != driver.getAge();
         boolean expChanged = experience != null && experience != driver.getExperience();
@@ -263,10 +290,13 @@ public class RentalService {
     }
 
     @Transactional
-    public void deleteDriver(String id) {
+    public void deleteDriver(String id, CurrentUser currentUser) {
+        requireAuthenticated(currentUser);
         String validId = requireExistingLookupId(id, "Driver");
-        Driver driver = driverRepository.findById(validId)
+        Driver driver = driverRepository.findByIdWithOwner(validId)
                 .orElseThrow(() -> new NotFoundException("Driver " + validId + " not found"));
+        requireDriverAccess(driver, currentUser);
+
         if (carRepository.existsByDriverId(validId) || rentalRepository.existsByDriverIdAndActiveTrue(validId)) {
             throw new ConflictException("Cannot delete driver with active car rental");
         }
@@ -277,8 +307,8 @@ public class RentalService {
     }
 
     @Transactional
-    public RentResponse rentCar(String carId, String driverId) {
-        Rental rental = createRentalInternal(null, carId, driverId);
+    public RentResponse rentCar(String carId, String driverId, CurrentUser currentUser) {
+        Rental rental = createRentalInternal(null, carId, driverId, currentUser);
         return new RentResponse(
                 rental.getId(),
                 rental.getCar().getId(),
@@ -289,11 +319,12 @@ public class RentalService {
     }
 
     @Transactional
-    public RentalResponse createRental(String rentalId, String carId, String driverId) {
-        return toRentalResponse(createRentalInternal(rentalId, carId, driverId));
+    public RentalResponse createRental(String rentalId, String carId, String driverId, CurrentUser currentUser) {
+        return toRentalResponse(createRentalInternal(rentalId, carId, driverId, currentUser));
     }
 
-    private Rental createRentalInternal(String rentalId, String carId, String driverId) {
+    private Rental createRentalInternal(String rentalId, String carId, String driverId, CurrentUser currentUser) {
+        requireAuthenticated(currentUser);
         String trimmedCarId = requireExistingLookupId(carId, "Car");
         String trimmedDriverId = requireExistingLookupId(driverId, "Driver");
         String effRentalId = resolveOrGenerateId(rentalId);
@@ -304,8 +335,10 @@ public class RentalService {
 
         Car car = carRepository.findByIdWithDriver(trimmedCarId)
                 .orElseThrow(() -> new NotFoundException("Car " + trimmedCarId + " not found"));
-        Driver driver = driverRepository.findById(trimmedDriverId)
+        Driver driver = driverRepository.findByIdWithOwner(trimmedDriverId)
                 .orElseThrow(() -> new NotFoundException("Driver " + trimmedDriverId + " not found"));
+
+        requireDriverAccess(driver, currentUser);
 
         if (car.getStatus() == CarStatus.RENTED) {
             throw new ConflictException("Car " + trimmedCarId + " is already rented");
@@ -328,7 +361,8 @@ public class RentalService {
     }
 
     @Transactional
-    public ReturnResponse returnCar(String carId, Long hours, Double distance) {
+    public ReturnResponse returnCar(String carId, Long hours, Double distance, CurrentUser currentUser) {
+        requireAuthenticated(currentUser);
         String validCarId = requireExistingLookupId(carId, "Car");
         Car car = carRepository.findByIdWithDriver(validCarId)
                 .orElseThrow(() -> new NotFoundException("Car " + validCarId + " not found"));
@@ -337,14 +371,17 @@ public class RentalService {
         }
         Rental rental = rentalRepository.findFirstByCarIdAndActiveTrue(validCarId)
                 .orElseThrow(() -> new ConflictException("Active rental not found for car " + validCarId));
+        requireDriverAccess(rental.getDriver(), currentUser);
         return completeRentalReturn(car, rental, hours, distance);
     }
 
     @Transactional
-    public ReturnResponse returnRentalById(String rentalId, Long hours, Double distance) {
+    public ReturnResponse returnRentalById(String rentalId, Long hours, Double distance, CurrentUser currentUser) {
+        requireAuthenticated(currentUser);
         String validRentalId = requireExistingLookupId(rentalId, "Rental");
         Rental rental = rentalRepository.findByIdWithDetails(validRentalId)
                 .orElseThrow(() -> new NotFoundException("Rental " + validRentalId + " not found"));
+        requireDriverAccess(rental.getDriver(), currentUser);
         if (!rental.isActive()) {
             throw new ConflictException("Rental " + validRentalId + " is already completed");
         }
@@ -398,19 +435,45 @@ public class RentalService {
     }
 
     @Transactional(readOnly = true)
-    public List<RentalResponse> listRentals(Boolean active) {
+    public List<RentalResponse> listRentals(Boolean active, CurrentUser currentUser) {
+        requireAuthenticated(currentUser);
         List<Boolean> activeValues = (active == null) ? List.of(true, false) : List.of(active);
-        return rentalRepository.findFilteredWithDetails(activeValues).stream()
+        return rentalRepository.findFilteredWithDetails(activeValues, currentUser.isAdmin(), currentUser.id()).stream()
                 .map(this::toRentalResponse)
                 .toList();
     }
 
     @Transactional(readOnly = true)
-    public RentalResponse getRental(String id) {
+    public RentalResponse getRental(String id, CurrentUser currentUser) {
+        requireAuthenticated(currentUser);
         String validId = requireExistingLookupId(id, "Rental");
         Rental rental = rentalRepository.findByIdWithDetails(validId)
                 .orElseThrow(() -> new NotFoundException("Rental " + validId + " not found"));
+        requireDriverAccess(rental.getDriver(), currentUser);
         return toRentalResponse(rental);
+    }
+
+    private void requireAuthenticated(CurrentUser currentUser) {
+        if (currentUser == null || currentUser.id() == null) {
+            throw new ForbiddenException("Authentication required");
+        }
+    }
+
+    private void requireAdmin(CurrentUser currentUser) {
+        requireAuthenticated(currentUser);
+        if (!currentUser.isAdmin()) {
+            throw new ForbiddenException("Admin role required");
+        }
+    }
+
+    private void requireDriverAccess(Driver driver, CurrentUser currentUser) {
+        if (currentUser.isAdmin()) {
+            return;
+        }
+        UserAccount owner = driver.getOwner();
+        if (owner == null || !owner.getId().equals(currentUser.id())) {
+            throw new ForbiddenException("Access denied to another user's resource");
+        }
     }
 
     private String resolveOrGenerateId(String id) {
@@ -438,8 +501,10 @@ public class RentalService {
         return new DriverSummary(driver.getId(), driver.getName(), driver.getEmail(), driver.getAge(), driver.getExperience(), driver.isHasDeposit());
     }
 
-    private CarResponse toCarResponse(Car car) {
+    private CarResponse toCarResponse(Car car, CurrentUser currentUser) {
         Driver driver = car.getDriver();
+        boolean canSeeDriver = driver != null && (currentUser.isAdmin()
+                || (driver.getOwner() != null && driver.getOwner().getId().equals(currentUser.id())));
         return new CarResponse(
                 car.getId(),
                 car.getBrand(),
@@ -455,8 +520,8 @@ public class RentalService {
                 car.getHourlyRate(),
                 car.getFreeKmPerHour(),
                 car.getExtraKmRate(),
-                driver != null ? driver.getId() : null,
-                driver != null ? toDriverSummary(driver) : null
+                canSeeDriver ? driver.getId() : null,
+                canSeeDriver ? toDriverSummary(driver) : null
         );
     }
 
@@ -474,6 +539,7 @@ public class RentalService {
                         r.getEndedAt()
                 ))
                 .toList();
+        UserAccount owner = driver.getOwner();
         return new DriverResponse(
                 driver.getId(),
                 driver.getName(),
@@ -482,6 +548,8 @@ public class RentalService {
                 driver.getExperience(),
                 driver.isHasDeposit(),
                 driver.getRentalCount(),
+                owner != null ? owner.getId() : null,
+                owner != null ? owner.getUsername() : null,
                 activeCar != null ? activeCar.getId() : null,
                 activeCar != null ? toCarSummary(activeCar) : null,
                 rentals

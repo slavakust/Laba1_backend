@@ -1,4 +1,4 @@
-# Лаба 3 Бэк. Spring Boot, JPA, Flyway и PostgreSQL
+# Лаба 4 Бэк. Spring Boot, Spring Security, JPA, Flyway и PostgreSQL
 
 **ФИО:** Кустов Вячеслав Александрович
 

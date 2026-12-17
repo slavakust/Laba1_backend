@@ -2,12 +2,14 @@ package app.web;
 
 import app.model.CarStatus;
 import app.model.CarType;
+import app.security.UserPrincipal;
 import app.service.RentalService;
 import app.web.dto.*;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
@@ -30,21 +32,25 @@ public class CarController {
             @RequestParam(required = false) CarType type,
             @RequestParam(required = false) CarStatus status,
             @RequestParam(required = false) @Min(1900) Integer minYear,
-            @RequestParam(required = false) @Size(max = 100) String model
+            @RequestParam(required = false) @Size(max = 100) String model,
+            @AuthenticationPrincipal UserPrincipal principal
     ) {
-        return rentalService.listCars(type, status, minYear, model);
+        return rentalService.listCars(type, status, minYear, model, principal.toCurrentUser());
     }
 
     @GetMapping("/{id}")
-    public CarResponse get(@PathVariable String id) {
-        return rentalService.getCar(id);
+    public CarResponse get(@PathVariable String id, @AuthenticationPrincipal UserPrincipal principal) {
+        return rentalService.getCar(id, principal.toCurrentUser());
     }
 
     @PostMapping
-    public ResponseEntity<CarResponse> create(@Valid @RequestBody CreateCarRequest req) {
+    public ResponseEntity<CarResponse> create(
+            @Valid @RequestBody CreateCarRequest req,
+            @AuthenticationPrincipal UserPrincipal principal
+    ) {
         CarResponse car = rentalService.createCar(
                 req.id(), req.brand(), req.model(), req.plateNumber(),
-                req.productionYear(), req.mileage(), req.type()
+                req.productionYear(), req.mileage(), req.type(), principal.toCurrentUser()
         );
         URI location = ServletUriComponentsBuilder.fromCurrentRequest()
                 .path("/{id}")
@@ -54,28 +60,40 @@ public class CarController {
     }
 
     @PutMapping("/{id}")
-    public CarResponse update(@PathVariable String id, @Valid @RequestBody UpdateCarRequest req) {
+    public CarResponse update(
+            @PathVariable String id,
+            @Valid @RequestBody UpdateCarRequest req,
+            @AuthenticationPrincipal UserPrincipal principal
+    ) {
         return rentalService.updateCar(
                 id, req.brand(), req.model(), req.plateNumber(),
-                req.productionYear(), req.mileage()
+                req.productionYear(), req.mileage(), principal.toCurrentUser()
         );
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> delete(@PathVariable String id) {
-        rentalService.deleteCar(id);
+    public ResponseEntity<Void> delete(@PathVariable String id, @AuthenticationPrincipal UserPrincipal principal) {
+        rentalService.deleteCar(id, principal.toCurrentUser());
         return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/{id}/rent")
-    public RentResponse rent(@PathVariable String id, @Valid @RequestBody RentRequest req) {
-        return rentalService.rentCar(id, req.driverId());
+    public RentResponse rent(
+            @PathVariable String id,
+            @Valid @RequestBody RentRequest req,
+            @AuthenticationPrincipal UserPrincipal principal
+    ) {
+        return rentalService.rentCar(id, req.driverId(), principal.toCurrentUser());
     }
 
     @PostMapping("/{id}/return")
-    public ReturnResponse returnCar(@PathVariable String id, @Valid @RequestBody(required = false) ReturnRequest req) {
+    public ReturnResponse returnCar(
+            @PathVariable String id,
+            @Valid @RequestBody(required = false) ReturnRequest req,
+            @AuthenticationPrincipal UserPrincipal principal
+    ) {
         Long hours = req != null ? req.hours() : null;
         Double distance = req != null ? req.distance() : null;
-        return rentalService.returnCar(id, hours, distance);
+        return rentalService.returnCar(id, hours, distance, principal.toCurrentUser());
     }
 }
