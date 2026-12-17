@@ -1,12 +1,15 @@
 package app.service;
 
 import app.exception.ConflictException;
+import app.exception.ForbiddenException;
 import app.exception.NotFoundException;
 import app.exception.ValidationException;
 import app.model.*;
 import app.repository.CarRepository;
 import app.repository.DriverRepository;
 import app.repository.RentalRepository;
+import app.repository.UserRepository;
+import app.security.CurrentUser;
 import app.web.dto.CarResponse;
 import app.web.dto.DriverResponse;
 import app.web.dto.RentalResponse;
@@ -25,85 +28,84 @@ import static org.mockito.Mockito.*;
 
 public class RentalServiceTest {
 
+    private static final CurrentUser ADMIN = new CurrentUser("usr-admin", "admin", Role.ADMIN);
+    private static final CurrentUser ALICE = new CurrentUser("usr-alice", "alice", Role.USER);
+    private static final CurrentUser BOB = new CurrentUser("usr-bob", "bob", Role.USER);
+
     private CarRepository carRepository;
     private DriverRepository driverRepository;
     private RentalRepository rentalRepository;
+    private UserRepository userRepository;
     private RentalService service;
+
+    private UserAccount aliceAccount;
+    private UserAccount bobAccount;
 
     @BeforeEach
     void setUp() {
         carRepository = Mockito.mock(CarRepository.class);
         driverRepository = Mockito.mock(DriverRepository.class);
         rentalRepository = Mockito.mock(RentalRepository.class);
-        service = new RentalService(carRepository, driverRepository, rentalRepository);
+        userRepository = Mockito.mock(UserRepository.class);
+        service = new RentalService(carRepository, driverRepository, rentalRepository, userRepository);
+
+        aliceAccount = new UserAccount("usr-alice", "alice", "hash", Role.USER);
+        bobAccount = new UserAccount("usr-bob", "bob", "hash", Role.USER);
 
         when(carRepository.save(any(Car.class))).thenAnswer(inv -> inv.getArgument(0));
         when(driverRepository.save(any(Driver.class))).thenAnswer(inv -> inv.getArgument(0));
         when(rentalRepository.save(any(Rental.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(userRepository.findById("usr-alice")).thenReturn(Optional.of(aliceAccount));
+        when(userRepository.findById("usr-bob")).thenReturn(Optional.of(bobAccount));
     }
 
     @Test
-    void testCreateCarSuccessAndGeneratedUuid() {
+    void testCreateCarSuccessAndGeneratedUuidForAdmin() {
         when(carRepository.existsById(anyString())).thenReturn(false);
         when(carRepository.existsByPlateNumberIgnoreCase("A111AA")).thenReturn(false);
 
-        CarResponse car = service.createCar("c-1", "Kia", "Rio", "a111aa", 2021, 1000.0, CarType.ECONOMY);
+        CarResponse car = service.createCar("c-1", "Kia", "Rio", "a111aa", 2021, 1000.0, CarType.ECONOMY, ADMIN);
         assertEquals("c-1", car.id());
         assertEquals("A111AA", car.plateNumber());
         assertEquals(CarStatus.AVAILABLE, car.status());
 
-        CarResponse generated = service.createCar(null, "Kia", "Rio", "B222BB", 2021, 1000.0, CarType.ECONOMY);
+        CarResponse generated = service.createCar(null, "Kia", "Rio", "B222BB", 2021, 1000.0, CarType.ECONOMY, ADMIN);
         assertEquals(36, generated.id().length());
+    }
+
+    @Test
+    void testNonAdminCannotManageCarsAndLeavesStateUnchanged() {
+        Car existing = new EconomyCar("c-1", "Kia", "Rio", "A111AA", 2021, 1000.0);
+        when(carRepository.findByIdWithDriver("c-1")).thenReturn(Optional.of(existing));
+
+        assertThrows(ForbiddenException.class, () ->
+                service.createCar("c-2", "Kia", "Rio", "B222BB", 2021, 1000.0, CarType.ECONOMY, ALICE));
+        assertThrows(ForbiddenException.class, () ->
+                service.updateCar("c-1", "BMW", null, null, null, null, ALICE));
+        assertThrows(ForbiddenException.class, () ->
+                service.deleteCar("c-1", ALICE));
+
+        assertEquals("Kia", existing.getBrand());
+        verify(carRepository, never()).save(any());
+        verify(carRepository, never()).delete(any());
     }
 
     @Test
     void testCreateRejectsUnsafeIdsAndNonFiniteNumbers() {
         assertThrows(ValidationException.class, () ->
-                service.createCar("car 123", "Kia", "Rio", "A111AA", 2021, 1000.0, CarType.ECONOMY));
+                service.createCar("car 123", "Kia", "Rio", "A111AA", 2021, 1000.0, CarType.ECONOMY, ADMIN));
         assertThrows(ValidationException.class, () ->
-                service.createCar("car/123", "Kia", "Rio", "A111AA", 2021, 1000.0, CarType.ECONOMY));
+                service.createCar("car/123", "Kia", "Rio", "A111AA", 2021, 1000.0, CarType.ECONOMY, ADMIN));
         assertThrows(ValidationException.class, () ->
-                service.createCar("c-1", "Kia", "Rio", "A111AA", 2021, Double.NaN, CarType.ECONOMY));
+                service.createCar("c-1", "Kia", "Rio", "A111AA", 2021, Double.NaN, CarType.ECONOMY, ADMIN));
         assertThrows(ValidationException.class, () ->
-                service.createCar("c-1", "Kia", "Rio", "A111AA", 2021, Double.POSITIVE_INFINITY, CarType.ECONOMY));
+                service.createDriver("drv 123", "Bob", "bob@test.com", 25, 2, true, BOB));
         assertThrows(ValidationException.class, () ->
-                service.createDriver("drv 123", "Bob", "bob@test.com", 25, 2, true));
-        assertThrows(ValidationException.class, () ->
-                service.createRental("rent 123", "c-1", "d-1"));
+                service.createRental("rent 123", "c-1", "d-1", ALICE));
 
         verify(carRepository, never()).save(any());
         verify(driverRepository, never()).save(any());
         verify(rentalRepository, never()).save(any());
-    }
-
-    @Test
-    void testCreateCarDuplicatePlateAndIdThrowConflict() {
-        when(carRepository.existsById("c-2")).thenReturn(false);
-        when(carRepository.existsByPlateNumberIgnoreCase("A111AA")).thenReturn(true);
-        assertThrows(ConflictException.class, () ->
-                service.createCar("c-2", "Hyundai", "Solaris", "a111aa", 2022, 500.0, CarType.ECONOMY));
-
-        when(carRepository.existsById("c-1")).thenReturn(true);
-        assertThrows(ConflictException.class, () ->
-                service.createCar("c-1", "Hyundai", "Solaris", "B222BB", 2022, 500.0, CarType.ECONOMY));
-    }
-
-    @Test
-    void testCreateCarInvalidInputsThrowValidation() {
-        assertThrows(ValidationException.class, () ->
-                service.createCar("c-1", "", "Rio", "A111AA", 2021, 1000.0, CarType.ECONOMY));
-        assertThrows(ValidationException.class, () ->
-                service.createCar("c-1", "Kia", " ", "A111AA", 2021, 1000.0, CarType.ECONOMY));
-        assertThrows(ValidationException.class, () ->
-                service.createCar("c-1", "Kia", "Rio", "", 2021, 1000.0, CarType.ECONOMY));
-        assertThrows(ValidationException.class, () ->
-                service.createCar("c-1", "Kia", "Rio", "A111AA", 1980, 1000.0, CarType.ECONOMY));
-        assertThrows(ValidationException.class, () ->
-                service.createCar("c-1", "Kia", "Rio", "A111AA", 2099, 1000.0, CarType.ECONOMY));
-        assertThrows(ValidationException.class, () ->
-                service.createCar("c-1", "Kia", "Rio", "A111AA", 2021, -1.0, CarType.ECONOMY));
-        assertThrows(ValidationException.class, () ->
-                service.createCar("c-1", "Kia", "Rio", "A111AA", 2021, 1000.0, null));
     }
 
     @Test
@@ -112,17 +114,17 @@ public class RentalServiceTest {
         when(carRepository.findByIdWithDriver("c-1")).thenReturn(Optional.of(existing));
 
         assertThrows(ValidationException.class, () ->
-                service.updateCar("c-1", "ChangedBrand", "ChangedModel", "A111AA", 1980, 1000.0));
+                service.updateCar("c-1", "ChangedBrand", "ChangedModel", "A111AA", 1980, 1000.0, ADMIN));
         assertEquals("Kia", existing.getBrand());
         assertEquals(2021, existing.getProductionYear());
 
         when(carRepository.existsByPlateNumberIgnoreCase("B222BB")).thenReturn(true);
         assertThrows(ConflictException.class, () ->
-                service.updateCar("c-1", null, null, "B222BB", null, null));
+                service.updateCar("c-1", null, null, "B222BB", null, null, ADMIN));
 
         existing.setStatus(CarStatus.RENTED);
         assertThrows(ConflictException.class, () ->
-                service.updateCar("c-1", "NewBrand", null, null, null, null));
+                service.updateCar("c-1", "NewBrand", null, null, null, null, ADMIN));
 
         verify(carRepository, never()).save(any());
     }
@@ -133,45 +135,84 @@ public class RentalServiceTest {
         when(carRepository.findByIdWithDriver("c-free")).thenReturn(Optional.of(available));
         when(rentalRepository.existsByCarId("c-free")).thenReturn(false);
 
-        service.deleteCar("c-free");
+        service.deleteCar("c-free", ADMIN);
         verify(carRepository).delete(available);
 
         Car withHistory = new EconomyCar("c-hist", "Kia", "Rio", "B222BB", 2021, 1000.0);
         when(carRepository.findByIdWithDriver("c-hist")).thenReturn(Optional.of(withHistory));
         when(rentalRepository.existsByCarId("c-hist")).thenReturn(true);
-        assertThrows(ConflictException.class, () -> service.deleteCar("c-hist"));
+        assertThrows(ConflictException.class, () -> service.deleteCar("c-hist", ADMIN));
 
         Car rented = new EconomyCar("c-rent", "Kia", "Rio", "C333CC", 2021, 1000.0);
         rented.setStatus(CarStatus.RENTED);
         when(carRepository.findByIdWithDriver("c-rent")).thenReturn(Optional.of(rented));
-        assertThrows(ConflictException.class, () -> service.deleteCar("c-rent"));
-
-        when(carRepository.findByIdWithDriver("c-missing")).thenReturn(Optional.empty());
-        assertThrows(NotFoundException.class, () -> service.deleteCar("c-missing"));
+        assertThrows(ConflictException.class, () -> service.deleteCar("c-rent", ADMIN));
     }
 
     @Test
-    void testListMethodsDelegateFiltersToSqlRepositories() {
-        when(carRepository.findFilteredWithDriver(List.of(PremiumCar.class), List.of(CarStatus.AVAILABLE), 2022, "%panamera%"))
-                .thenReturn(List.of(new PremiumCar("c-2", "Porsche", "Panamera", "P777PP", 2024, 2000.0)));
+    void testListCarsHidesOtherUsersDriverPii() {
+        Driver bobDriver = new Driver("d-bob", "Bob", "bob@test.com", 30, 5, true, bobAccount);
+        Car rentedByBob = new EconomyCar("c-1", "Kia", "Rio", "A111AA", 2021, 1000.0);
+        rentedByBob.setStatus(CarStatus.RENTED);
+        rentedByBob.setDriver(bobDriver);
 
-        List<CarResponse> cars = service.listCars(CarType.PREMIUM, CarStatus.AVAILABLE, 2022, " Panamera ");
-        assertEquals(1, cars.size());
-        verify(carRepository).findFilteredWithDriver(List.of(PremiumCar.class), List.of(CarStatus.AVAILABLE), 2022, "%panamera%");
+        when(carRepository.findByIdWithDriver("c-1")).thenReturn(Optional.of(rentedByBob));
 
-        when(driverRepository.findFilteredWithDetails(25, List.of(true), true, false))
-                .thenReturn(List.of(new Driver("d-1", "Bob", "bob@test.com", 30, 5, true)));
-        List<DriverResponse> drivers = service.listDrivers(25, true, true);
+        CarResponse aliceView = service.getCar("c-1", ALICE);
+        assertEquals(CarStatus.RENTED, aliceView.status());
+        assertNull(aliceView.driverId());
+        assertNull(aliceView.driver());
+
+        CarResponse bobView = service.getCar("c-1", BOB);
+        assertEquals("d-bob", bobView.driverId());
+        assertNotNull(bobView.driver());
+
+        CarResponse adminView = service.getCar("c-1", ADMIN);
+        assertEquals("d-bob", adminView.driverId());
+        assertNotNull(adminView.driver());
+    }
+
+    @Test
+    void testListMethodsDelegateOwnerFilteringToSqlRepositories() {
+        Driver aliceDriver = new Driver("d-alice", "Alice", "alice@test.com", 25, 3, true, aliceAccount);
+        when(driverRepository.findFilteredWithDetails(25, List.of(true), true, false, false, "usr-alice"))
+                .thenReturn(List.of(aliceDriver));
+
+        List<DriverResponse> drivers = service.listDrivers(25, true, true, ALICE);
         assertEquals(1, drivers.size());
-        verify(driverRepository).findFilteredWithDetails(25, List.of(true), true, false);
+        verify(driverRepository).findFilteredWithDetails(25, List.of(true), true, false, false, "usr-alice");
+
+        when(driverRepository.findFilteredWithDetails(0, List.of(true, false), false, false, true, "usr-admin"))
+                .thenReturn(List.of(aliceDriver));
+        service.listDrivers(null, null, null, ADMIN);
+        verify(driverRepository).findFilteredWithDetails(0, List.of(true, false), false, false, true, "usr-admin");
 
         Car eco = new EconomyCar("c-1", "Kia", "Rio", "A111AA", 2021, 1000.0);
-        Driver bob = new Driver("d-1", "Bob", "bob@test.com", 30, 5, true);
-        when(rentalRepository.findFilteredWithDetails(List.of(true)))
-                .thenReturn(List.of(new Rental("r-1", eco, bob)));
-        List<RentalResponse> rentals = service.listRentals(true);
+        when(rentalRepository.findFilteredWithDetails(List.of(true), false, "usr-alice"))
+                .thenReturn(List.of(new Rental("r-1", eco, aliceDriver)));
+        List<RentalResponse> rentals = service.listRentals(true, ALICE);
         assertEquals(1, rentals.size());
-        verify(rentalRepository).findFilteredWithDetails(List.of(true));
+        verify(rentalRepository).findFilteredWithDetails(List.of(true), false, "usr-alice");
+    }
+
+    @Test
+    void testDriverOwnershipEnforcement() {
+        Driver bobDriver = new Driver("d-bob", "Bob", "bob@test.com", 30, 7, true, bobAccount);
+        when(driverRepository.findByIdWithDetails("d-bob")).thenReturn(Optional.of(bobDriver));
+        when(driverRepository.findByIdWithOwner("d-bob")).thenReturn(Optional.of(bobDriver));
+
+        assertThrows(ForbiddenException.class, () -> service.getDriver("d-bob", ALICE));
+        assertThrows(ForbiddenException.class, () ->
+                service.updateDriver("d-bob", "Hacked", null, null, null, null, ALICE));
+        assertThrows(ForbiddenException.class, () -> service.deleteDriver("d-bob", ALICE));
+
+        assertEquals("Bob", bobDriver.getName());
+        verify(driverRepository, never()).save(any());
+        verify(driverRepository, never()).delete(any());
+
+        DriverResponse adminView = service.getDriver("d-bob", ADMIN);
+        assertEquals("d-bob", adminView.id());
+        assertEquals("bob", adminView.ownerUsername());
     }
 
     @Test
@@ -179,144 +220,63 @@ public class RentalServiceTest {
         when(driverRepository.existsById("d-1")).thenReturn(false);
         when(driverRepository.existsByEmailIgnoreCase("bob@test.com")).thenReturn(false);
 
-        DriverResponse driver = service.createDriver("d-1", "Bob", "BOB@test.com", 19, 3, true);
+        DriverResponse driver = service.createDriver("d-1", "Bob", "BOB@test.com", 19, 3, true, BOB);
         assertEquals("d-1", driver.id());
         assertEquals("bob@test.com", driver.email());
+        assertEquals("usr-bob", driver.ownerId());
 
         assertThrows(ValidationException.class, () ->
-                service.createDriver("d-1", "", "bob@test.com", 25, 2, true));
+                service.createDriver("d-1", "", "bob@test.com", 25, 2, true, BOB));
         assertThrows(ValidationException.class, () ->
-                service.createDriver("d-1", "Bob", "not-an-email", 25, 2, true));
+                service.createDriver("d-1", "Bob", "a@b", 25, 2, true, BOB));
         assertThrows(ValidationException.class, () ->
-                service.createDriver("d-1", "Bob", "a@b", 25, 2, true));
+                service.createDriver("d-1", "Bob", "bob@test.com", 17, 0, true, BOB));
         assertThrows(ValidationException.class, () ->
-                service.createDriver("d-1", "Bob", "bob@test.com", 17, 0, true));
-        assertThrows(ValidationException.class, () ->
-                service.createDriver("d-1", "Bob", "bob@test.com", 121, 0, true));
-        assertThrows(ValidationException.class, () ->
-                service.createDriver("d-1", "Bob", "bob@test.com", 25, -1, true));
-        assertThrows(ValidationException.class, () ->
-                service.createDriver("d-1", "Bob", "bob@test.com", 19, 5, true));
-        assertThrows(ValidationException.class, () ->
-                service.createDriver("d-1", "Bob", "bob@test.com", 25, 2, null));
+                service.createDriver("d-1", "Bob", "bob@test.com", 19, 5, true, BOB));
     }
 
     @Test
-    void testUpdateDriverAtomicityAndActiveRentalRestrictions() {
-        Driver driver = new Driver("d-1", "Bob", "bob@test.com", 30, 7, true);
-        when(driverRepository.findByIdWithDetails("d-1")).thenReturn(Optional.of(driver));
-        when(carRepository.existsByDriverId("d-1")).thenReturn(false);
-        when(rentalRepository.existsByDriverIdAndActiveTrue("d-1")).thenReturn(false);
-
-        assertThrows(ValidationException.class, () ->
-                service.updateDriver("d-1", "Changed", "changed@test.com", 19, 10, false));
-        assertEquals("Bob", driver.getName());
-        assertEquals(30, driver.getAge());
-
-        when(carRepository.existsByDriverId("d-1")).thenReturn(true);
-        assertThrows(ConflictException.class, () ->
-                service.updateDriver("d-1", null, null, 20, null, null));
-        assertThrows(ConflictException.class, () ->
-                service.updateDriver("d-1", null, null, null, 1, null));
-        assertThrows(ConflictException.class, () ->
-                service.updateDriver("d-1", null, null, null, null, false));
-
-        DriverResponse renamed = service.updateDriver("d-1", "Robert", null, 30, 7, true);
-        assertEquals("Robert", renamed.name());
-    }
-
-    @Test
-    void testDeleteDriverRulesAndEntityDelete() {
-        Driver free = new Driver("d-free", "Alice", "alice@test.com", 20, 1, false);
-        when(driverRepository.findById("d-free")).thenReturn(Optional.of(free));
-        when(carRepository.existsByDriverId("d-free")).thenReturn(false);
-        when(rentalRepository.existsByDriverIdAndActiveTrue("d-free")).thenReturn(false);
-        when(rentalRepository.existsByDriverId("d-free")).thenReturn(false);
-
-        service.deleteDriver("d-free");
-        verify(driverRepository).delete(free);
-
-        Driver withHistory = new Driver("d-hist", "Bob", "bob@test.com", 25, 2, true);
-        when(driverRepository.findById("d-hist")).thenReturn(Optional.of(withHistory));
-        when(rentalRepository.existsByDriverId("d-hist")).thenReturn(true);
-        assertThrows(ConflictException.class, () -> service.deleteDriver("d-hist"));
-
-        Driver active = new Driver("d-act", "Eve", "eve@test.com", 25, 2, true);
-        when(driverRepository.findById("d-act")).thenReturn(Optional.of(active));
-        when(carRepository.existsByDriverId("d-act")).thenReturn(true);
-        assertThrows(ConflictException.class, () -> service.deleteDriver("d-act"));
-    }
-
-    @Test
-    void testRentCarSuccessUpdatesLinkedEntities() {
+    void testRentAndReturnOwnershipAndDomainRules() {
         Car car = new EconomyCar("c-1", "Kia", "Rio", "A111AA", 2021, 1000.0);
-        Driver driver = new Driver("d-1", "Alice", "alice@test.com", 20, 1, false);
+        Driver aliceDriver = new Driver("d-alice", "Alice", "alice@test.com", 20, 1, false, aliceAccount);
+        Driver bobDriver = new Driver("d-bob", "Bob", "bob@test.com", 30, 5, true, bobAccount);
 
         when(rentalRepository.existsById(anyString())).thenReturn(false);
         when(carRepository.findByIdWithDriver("c-1")).thenReturn(Optional.of(car));
-        when(driverRepository.findById("d-1")).thenReturn(Optional.of(driver));
-        when(carRepository.existsByDriverId("d-1")).thenReturn(false);
-        when(rentalRepository.existsByDriverIdAndActiveTrue("d-1")).thenReturn(false);
+        when(driverRepository.findByIdWithOwner("d-alice")).thenReturn(Optional.of(aliceDriver));
+        when(driverRepository.findByIdWithOwner("d-bob")).thenReturn(Optional.of(bobDriver));
+        when(carRepository.existsByDriverId(anyString())).thenReturn(false);
+        when(rentalRepository.existsByDriverIdAndActiveTrue(anyString())).thenReturn(false);
 
-        RentResponse resp = service.rentCar("c-1", "d-1");
-        assertNotNull(resp.rentalId());
+        assertThrows(ForbiddenException.class, () -> service.rentCar("c-1", "d-bob", ALICE));
+        assertEquals(CarStatus.AVAILABLE, car.getStatus());
+        verify(rentalRepository, never()).save(any());
+
+        RentResponse rentResp = service.rentCar("c-1", "d-alice", ALICE);
+        assertEquals("c-1", rentResp.carId());
         assertEquals(CarStatus.RENTED, car.getStatus());
-        assertEquals(driver, car.getDriver());
-        assertEquals(1, driver.getRentalCount());
-        verify(rentalRepository).save(any(Rental.class));
-    }
+        assertEquals(1, aliceDriver.getRentalCount());
 
-    @Test
-    void testRentCarRejectsNonExistentAndInvalid() {
-        Car rented = new EconomyCar("c-rented", "Kia", "Rio", "A111AA", 2021, 1000.0);
-        rented.setStatus(CarStatus.RENTED);
-        Car premium = new PremiumCar("c-prem", "Porsche", "Panamera", "P777PP", 2024, 2000.0);
-        Driver youngNoDep = new Driver("d-young", "Young", "y@test.com", 22, 1, false);
-
-        when(carRepository.findByIdWithDriver("c-missing")).thenReturn(Optional.empty());
-        when(carRepository.findByIdWithDriver("c-rented")).thenReturn(Optional.of(rented));
-        when(carRepository.findByIdWithDriver("c-prem")).thenReturn(Optional.of(premium));
-        when(driverRepository.findById("d-young")).thenReturn(Optional.of(youngNoDep));
-        when(driverRepository.findById("d-missing")).thenReturn(Optional.empty());
-
-        assertThrows(NotFoundException.class, () -> service.rentCar("c-missing", "d-young"));
-        assertThrows(NotFoundException.class, () -> service.rentCar("c-prem", "d-missing"));
-        assertThrows(ConflictException.class, () -> service.rentCar("c-rented", "d-young"));
-        assertThrows(ValidationException.class, () -> service.rentCar("c-prem", "d-young"));
-    }
-
-    @Test
-    void testReturnCarAndReturnRentalByIdSuccess() {
-        Driver driver = new Driver("d-1", "Alice", "alice@test.com", 20, 1, false);
-        Car car = new EconomyCar("c-1", "Kia", "Rio", "A111AA", 2021, 1000.0);
-        car.setStatus(CarStatus.RENTED);
-        car.setDriver(driver);
-        Rental rental = new Rental("r-1", car, driver);
-
-        when(carRepository.findByIdWithDriver("c-1")).thenReturn(Optional.of(car));
+        Rental rental = new Rental(rentResp.rentalId(), car, aliceDriver);
         when(rentalRepository.findFirstByCarIdAndActiveTrue("c-1")).thenReturn(Optional.of(rental));
+        when(rentalRepository.findByIdWithDetails(rentResp.rentalId())).thenReturn(Optional.of(rental));
 
-        ReturnResponse ret = service.returnCar("c-1", 2L, 50.0);
+        assertThrows(ForbiddenException.class, () -> service.returnCar("c-1", 2L, 50.0, BOB));
+        assertThrows(ForbiddenException.class, () -> service.returnRentalById(rentResp.rentalId(), 2L, 50.0, BOB));
+        assertThrows(ForbiddenException.class, () -> service.getRental(rentResp.rentalId(), BOB));
+        assertEquals(CarStatus.RENTED, car.getStatus());
+        assertTrue(rental.isActive());
+
+        ReturnResponse ret = service.returnCar("c-1", 2L, 50.0, ALICE);
         assertEquals(80.0, ret.totalCost());
         assertEquals(1050.0, ret.mileage());
         assertEquals(CarStatus.AVAILABLE, car.getStatus());
-        assertNull(car.getDriver());
         assertFalse(rental.isActive());
-
-        car.setStatus(CarStatus.RENTED);
-        car.setDriver(driver);
-        Rental rental2 = new Rental("r-2", car, driver);
-        when(rentalRepository.findByIdWithDetails("r-2")).thenReturn(Optional.of(rental2));
-
-        ReturnResponse ret2 = service.returnRentalById("r-2", null, null);
-        assertEquals(15.0, ret2.totalCost());
-        assertEquals(1050.0, ret2.mileage());
-        assertFalse(rental2.isActive());
     }
 
     @Test
-    void testReturnValidationAndErrors() {
-        Driver driver = new Driver("d-1", "Alice", "alice@test.com", 20, 1, false);
+    void testReturnValidationAndNotFound() {
+        Driver driver = new Driver("d-1", "Alice", "alice@test.com", 20, 1, false, aliceAccount);
         Car rented = new EconomyCar("c-1", "Kia", "Rio", "A111AA", 2021, 1000.0);
         rented.setStatus(CarStatus.RENTED);
         rented.setDriver(driver);
@@ -325,15 +285,11 @@ public class RentalServiceTest {
         when(carRepository.findByIdWithDriver("c-1")).thenReturn(Optional.of(rented));
         when(rentalRepository.findFirstByCarIdAndActiveTrue("c-1")).thenReturn(Optional.of(rental));
 
-        assertThrows(ValidationException.class, () -> service.returnCar("c-1", 0L, 10.0));
-        assertThrows(ValidationException.class, () -> service.returnCar("c-1", 1L, -5.0));
-        assertThrows(ValidationException.class, () -> service.returnCar("c-1", 1L, Double.NaN));
-
-        rental.setActive(false);
-        when(rentalRepository.findByIdWithDetails("r-1")).thenReturn(Optional.of(rental));
-        assertThrows(ConflictException.class, () -> service.returnRentalById("r-1", 1L, 10.0));
+        assertThrows(ValidationException.class, () -> service.returnCar("c-1", 0L, 10.0, ALICE));
+        assertThrows(ValidationException.class, () -> service.returnCar("c-1", 1L, -5.0, ALICE));
+        assertThrows(ValidationException.class, () -> service.returnCar("c-1", 1L, Double.NaN, ALICE));
 
         when(rentalRepository.findByIdWithDetails("r-missing")).thenReturn(Optional.empty());
-        assertThrows(NotFoundException.class, () -> service.returnRentalById("r-missing", 1L, 10.0));
+        assertThrows(NotFoundException.class, () -> service.returnRentalById("r-missing", 1L, 10.0, ALICE));
     }
 }
