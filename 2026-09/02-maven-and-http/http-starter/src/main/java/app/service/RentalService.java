@@ -99,9 +99,16 @@ public class RentalService {
                 ? List.of(CarStatus.AVAILABLE, CarStatus.RENTED)
                 : List.of(status);
         int effectiveMinYear = (minYear != null) ? minYear : Integer.MIN_VALUE;
-        String pattern = (modelQuery == null || modelQuery.isBlank())
-                ? "%"
-                : "%" + modelQuery.trim().toLowerCase(Locale.ROOT) + "%";
+        String pattern;
+        if (modelQuery == null || modelQuery.isBlank()) {
+            pattern = "%";
+        } else {
+            String escaped = modelQuery.trim().toLowerCase(Locale.ROOT)
+                    .replace("\\", "\\\\")
+                    .replace("%", "\\%")
+                    .replace("_", "\\_");
+            pattern = "%" + escaped + "%";
+        }
 
         return carRepository.findFilteredWithDriver(carClasses, statuses, effectiveMinYear, pattern).stream()
                 .map(car -> toCarResponse(car, currentUser))

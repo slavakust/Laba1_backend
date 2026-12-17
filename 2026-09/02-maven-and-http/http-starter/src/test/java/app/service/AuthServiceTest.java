@@ -57,6 +57,7 @@ public class AuthServiceTest {
         assertThrows(ValidationException.class, () -> authService.register("u-1", "ab", "secret123"));
         assertThrows(ValidationException.class, () -> authService.register("u-1", "bad user", "secret123"));
         assertThrows(ValidationException.class, () -> authService.register("u-1", "validuser", "12345"));
+        assertThrows(ValidationException.class, () -> authService.register("u-1", "validuser", "      "));
         assertThrows(ValidationException.class, () -> authService.register("bad id", "validuser", "secret123"));
         verify(userRepository, never()).save(any());
     }

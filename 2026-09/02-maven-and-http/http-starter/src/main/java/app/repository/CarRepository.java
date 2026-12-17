@@ -21,7 +21,7 @@ public interface CarRepository extends JpaRepository<Car, String> {
             where type(c) in :carClasses
               and c.status in :statuses
               and c.productionYear >= :minYear
-              and (lower(c.model) like :pattern or lower(c.brand) like :pattern)
+              and (lower(c.model) like :pattern escape '\\' or lower(c.brand) like :pattern escape '\\')
             order by c.id
             """)
     List<Car> findFilteredWithDriver(

@@ -356,4 +356,50 @@ public class RentalPersistenceIntegrationTest {
             }
         }
     }
+
+    @Test
+    void testConcurrentRegisterSameUsernameCaseInsensitiveOnlyOneSucceeds() throws Exception {
+        int threads = 8;
+        ExecutorService executor = Executors.newFixedThreadPool(threads);
+        CyclicBarrier barrier = new CyclicBarrier(threads);
+        AtomicInteger succeeded = new AtomicInteger(0);
+        AtomicInteger rejected = new AtomicInteger(0);
+        List<Future<?>> futures = new ArrayList<>();
+
+        for (int i = 0; i < threads; i++) {
+            String candidate = (i % 2 == 0) ? "raceuser" : "RACEUSER";
+            futures.add(executor.submit(() -> {
+                try {
+                    barrier.await();
+                    authService.register(null, candidate, "secret123");
+                    succeeded.incrementAndGet();
+                } catch (ConflictException | DataIntegrityViolationException e) {
+                    rejected.incrementAndGet();
+                } catch (Exception e) {
+                    fail("Unexpected register exception: " + e.getClass().getName() + ": " + e.getMessage());
+                }
+            }));
+        }
+
+        for (Future<?> f : futures) {
+            f.get();
+        }
+        executor.shutdown();
+
+        assertEquals(1, succeeded.get());
+        assertEquals(threads - 1, rejected.get());
+        Integer userCount = jdbcTemplate.queryForObject(
+                "select count(*) from rental_test.users where lower(username) = 'raceuser'", Integer.class);
+        assertEquals(1, userCount);
+    }
+
+    @Test
+    void testLikeWildcardsAreEscapedInModelSearch() {
+        service.createCar("c-like-1", "Kia", "Rio", "L111LL", 2022, 100.0, CarType.ECONOMY, ADMIN);
+        service.createCar("c-like-2", "Porsche", "Panamera", "L222LL", 2024, 100.0, CarType.PREMIUM, ADMIN);
+
+        assertEquals(0, service.listCars(null, null, null, "%", ADMIN).size());
+        assertEquals(0, service.listCars(null, null, null, "_", ADMIN).size());
+        assertEquals(1, service.listCars(null, null, null, "Panamera", ADMIN).size());
+    }
 }

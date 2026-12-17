@@ -65,6 +65,7 @@ public class RentalControllerWebTest {
 
         mockMvc.perform(get("/cars"))
                 .andExpect(status().isUnauthorized())
+                .andExpect(header().string("WWW-Authenticate", "Basic realm=\"Rental API\""))
                 .andExpect(jsonPath("$.status").value(401));
 
         mockMvc.perform(get("/auth/me"))
@@ -173,6 +174,11 @@ public class RentalControllerWebTest {
         mockMvc.perform(get("/cars?type=COMFORT").with(user(alicePrincipal())))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status").value(400));
+
+        mockMvc.perform(get("/cars?minYear=1800").with(user(alicePrincipal())))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"));
 
         when(rentalService.getDriver(eq("d-bob"), any()))
                 .thenThrow(new ForbiddenException("Access denied to another user's resource"));

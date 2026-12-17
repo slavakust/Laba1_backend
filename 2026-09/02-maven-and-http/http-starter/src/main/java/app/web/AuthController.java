@@ -40,6 +40,11 @@ public class AuthController {
         return new UserResponse(user.id(), user.username(), user.role());
     }
 
+    @GetMapping("/users/{id}")
+    public UserResponse getUser(@PathVariable String id, @AuthenticationPrincipal UserPrincipal principal) {
+        return authService.getUser(id, principal.toCurrentUser());
+    }
+
     @GetMapping("/users")
     @PreAuthorize("hasRole('ADMIN')")
     public List<UserResponse> listUsers() {

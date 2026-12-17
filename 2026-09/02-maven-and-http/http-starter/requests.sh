@@ -6,12 +6,15 @@ curl -i -s "${BASE_URL}/ping"
 curl -i -s "${BASE_URL}/cars"
 curl -i -s "${BASE_URL}/auth/me"
 
-curl -i -s -X POST "${BASE_URL}/auth/register" -H "Content-Type: application/json" -d '{"id":"usr-charlie","username":"charlie","password":"secret123"}'
+curl -i -s -X POST "${BASE_URL}/auth/register" -H "Content-Type: application/json" -d '{"id":"usr-charlie","username":"charlie","password":"secret123","role":"ADMIN"}'
 curl -i -s -X POST "${BASE_URL}/auth/register" -H "Content-Type: application/json" -d '{"username":"charlie","password":"secret123"}'
 curl -i -s -X POST "${BASE_URL}/auth/register" -H "Content-Type: application/json" -d '{"username":"bad user","password":"secret123"}'
 curl -i -s -X POST "${BASE_URL}/auth/register" -H "Content-Type: application/json" -d '{"username":"validuser","password":"123"}'
 
+curl -i -s -u "charlie:wrongpass" "${BASE_URL}/auth/me"
 curl -i -s -u "charlie:secret123" "${BASE_URL}/auth/me"
+curl -i -s -u "charlie:secret123" "${BASE_URL}/auth/users/usr-charlie"
+curl -i -s -u "bob:bob123" "${BASE_URL}/auth/users/usr-charlie"
 curl -i -s -u "admin:admin123" "${BASE_URL}/auth/me"
 curl -i -s -u "charlie:secret123" "${BASE_URL}/auth/users"
 curl -i -s -u "admin:admin123" "${BASE_URL}/auth/users"
