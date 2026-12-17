@@ -11,16 +11,22 @@ import java.util.Optional;
 public interface RentalRepository extends JpaRepository<Rental, String> {
 
     @Query("""
-            select r from Rental r join fetch r.car join fetch r.driver
+            select r from Rental r join fetch r.car join fetch r.driver d join fetch d.owner
             where r.active in :activeValues
+              and (:allOwners = true or d.owner.id = :ownerId)
             order by r.startedAt desc, r.id asc
             """)
-    List<Rental> findFilteredWithDetails(@Param("activeValues") List<Boolean> activeValues);
+    List<Rental> findFilteredWithDetails(
+            @Param("activeValues") List<Boolean> activeValues,
+            @Param("allOwners") boolean allOwners,
+            @Param("ownerId") String ownerId
+    );
 
-    @Query("select r from Rental r join fetch r.car join fetch r.driver where r.id = :id")
+    @Query("select r from Rental r join fetch r.car join fetch r.driver d join fetch d.owner where r.id = :id")
     Optional<Rental> findByIdWithDetails(@Param("id") String id);
 
-    Optional<Rental> findFirstByCarIdAndActiveTrue(String carId);
+    @Query("select r from Rental r join fetch r.car join fetch r.driver d join fetch d.owner where r.car.id = :carId and r.active = true")
+    Optional<Rental> findFirstByCarIdAndActiveTrue(@Param("carId") String carId);
 
     boolean existsByCarId(String carId);
 

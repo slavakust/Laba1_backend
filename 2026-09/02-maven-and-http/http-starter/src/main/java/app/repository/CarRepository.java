@@ -17,7 +17,7 @@ public interface CarRepository extends JpaRepository<Car, String> {
     boolean existsByDriverId(@Param("driverId") String driverId);
 
     @Query("""
-            select c from Car c left join fetch c.driver
+            select c from Car c left join fetch c.driver d left join fetch d.owner
             where type(c) in :carClasses
               and c.status in :statuses
               and c.productionYear >= :minYear
@@ -31,6 +31,6 @@ public interface CarRepository extends JpaRepository<Car, String> {
             @Param("pattern") String pattern
     );
 
-    @Query("select c from Car c left join fetch c.driver where c.id = :id")
+    @Query("select c from Car c left join fetch c.driver d left join fetch d.owner where c.id = :id")
     Optional<Car> findByIdWithDriver(@Param("id") String id);
 }

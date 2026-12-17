@@ -14,21 +14,28 @@ public interface DriverRepository extends JpaRepository<Driver, String> {
 
     @Query("""
             select distinct d from Driver d
+            join fetch d.owner
             left join fetch d.rentals r
             left join fetch r.car
             where d.age >= :minAge
               and d.hasDeposit in :depositValues
               and (:requireHasCar = false or exists (select 1 from Car c where c.driver = d))
               and (:requireNoCar = false or not exists (select 1 from Car c where c.driver = d))
+              and (:allOwners = true or d.owner.id = :ownerId)
             order by d.id
             """)
     List<Driver> findFilteredWithDetails(
             @Param("minAge") int minAge,
             @Param("depositValues") List<Boolean> depositValues,
             @Param("requireHasCar") boolean requireHasCar,
-            @Param("requireNoCar") boolean requireNoCar
+            @Param("requireNoCar") boolean requireNoCar,
+            @Param("allOwners") boolean allOwners,
+            @Param("ownerId") String ownerId
     );
 
-    @Query("select distinct d from Driver d left join fetch d.rentals r left join fetch r.car where d.id = :id")
+    @Query("select distinct d from Driver d join fetch d.owner left join fetch d.rentals r left join fetch r.car where d.id = :id")
     Optional<Driver> findByIdWithDetails(@Param("id") String id);
+
+    @Query("select d from Driver d join fetch d.owner where d.id = :id")
+    Optional<Driver> findByIdWithOwner(@Param("id") String id);
 }

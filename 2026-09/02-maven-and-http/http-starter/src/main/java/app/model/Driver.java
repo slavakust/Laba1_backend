@@ -34,6 +34,10 @@ public class Driver implements Persistable<String> {
     @Column(name = "rental_count", nullable = false)
     private int rentalCount;
 
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "owner_id", nullable = false)
+    private UserAccount owner;
+
     @Version
     private Long version;
 
@@ -44,12 +48,17 @@ public class Driver implements Persistable<String> {
     public Driver() {}
 
     public Driver(String id, String name, String email, int age, int experience, boolean hasDeposit) {
+        this(id, name, email, age, experience, hasDeposit, null);
+    }
+
+    public Driver(String id, String name, String email, int age, int experience, boolean hasDeposit, UserAccount owner) {
         this.id = id;
         this.name = name;
         this.email = email;
         this.age = age;
         this.experience = experience;
         this.hasDeposit = hasDeposit;
+        this.owner = owner;
         this.rentalCount = 0;
     }
 
@@ -76,6 +85,8 @@ public class Driver implements Persistable<String> {
     public void setHasDeposit(boolean hasDeposit) { this.hasDeposit = hasDeposit; }
     public int getRentalCount() { return rentalCount; }
     public void setRentalCount(int rentalCount) { this.rentalCount = rentalCount; }
+    public UserAccount getOwner() { return owner; }
+    public void setOwner(UserAccount owner) { this.owner = owner; }
     public List<Rental> getRentals() { return rentals; }
     public void setRentals(List<Rental> rentals) { this.rentals = rentals; }
 
