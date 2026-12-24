@@ -1,15 +1,16 @@
 package app;
 
+import app.model.Role;
 import app.repository.CarRepository;
 import app.repository.DriverRepository;
 import app.repository.RentalRepository;
+import app.service.AuthService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -22,15 +23,15 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @ActiveProfiles("test")
-@SpringBootTest(properties = "app.seed=false")
+@SpringBootTest
 @AutoConfigureMockMvc
-public class SecurityHttpIntegrationTest {
+public class SecurityHttpIntegrationTest extends AbstractPostgresIntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
+    private AuthService authService;
 
     @Autowired
     private CarRepository carRepository;
@@ -42,15 +43,13 @@ public class SecurityHttpIntegrationTest {
     private RentalRepository rentalRepository;
 
     @BeforeEach
-    void cleanTestSchemaTables() {
-        String currentSchema = jdbcTemplate.queryForObject("select current_schema()", String.class);
-        assertEquals("rental_test", currentSchema);
-        jdbcTemplate.execute("truncate table rental_test.rentals, rental_test.cars, rental_test.drivers cascade");
-        jdbcTemplate.execute("delete from rental_test.users where id not in ('usr-admin', 'usr-legacy')");
+    void setupIsolatedSchema() {
+        cleanEphemeralSchemaTables();
+        authService.createUser("usr-admin", "admin", "AdminPass123!", Role.ADMIN);
     }
 
     @Test
-    void testRealHttpBasicAuthRegistrationAndRoleIsolationAgainstPostgres() throws Exception {
+    void testRealHttpBasicAuthDepositProtectionOwnerAssignmentAndSwapCar() throws Exception {
         mockMvc.perform(get("/cars"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(header().string("WWW-Authenticate", containsString("Basic")))
@@ -87,9 +86,9 @@ public class SecurityHttpIntegrationTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.status").value(403));
 
-        mockMvc.perform(get("/auth/users").with(httpBasic("admin", "admin123")))
+        mockMvc.perform(get("/auth/users").with(httpBasic("admin", "AdminPass123!")))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(4));
+                .andExpect(jsonPath("$.length()").value(3));
 
         mockMvc.perform(post("/cars").with(httpBasic("httpalice", "secret123"))
                         .contentType(MediaType.APPLICATION_JSON)
@@ -98,15 +97,38 @@ public class SecurityHttpIntegrationTest {
                 .andExpect(jsonPath("$.status").value(403));
         assertFalse(carRepository.existsById("c-forbid"));
 
-        mockMvc.perform(post("/cars").with(httpBasic("admin", "admin123"))
+        mockMvc.perform(post("/cars").with(httpBasic("admin", "AdminPass123!"))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"id\":\"c-http-1\",\"brand\":\"Kia\",\"model\":\"Rio\",\"plateNumber\":\"H111HH\",\"productionYear\":2022,\"mileage\":100.0,\"type\":\"ECONOMY\"}"))
+                        .content("{\"id\":\"c-http-eco\",\"brand\":\"Kia\",\"model\":\"Rio\",\"plateNumber\":\"H111HH\",\"productionYear\":2022,\"mileage\":100.0,\"type\":\"ECONOMY\"}"))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(post("/cars").with(httpBasic("admin", "AdminPass123!"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":\"c-http-prem\",\"brand\":\"Porsche\",\"model\":\"Panamera\",\"plateNumber\":\"P999PP\",\"productionYear\":2024,\"mileage\":1000.0,\"type\":\"PREMIUM\"}"))
                 .andExpect(status().isCreated());
 
         mockMvc.perform(post("/drivers").with(httpBasic("httpalice", "secret123"))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"id\":\"d-http-alice\",\"name\":\"Alice\",\"email\":\"httpalice@test.com\",\"age\":25,\"experience\":3,\"hasDeposit\":true}"))
-                .andExpect(status().isCreated());
+                        .content("{\"id\":\"d-http-esc\",\"name\":\"Alice\",\"email\":\"esc@test.com\",\"age\":25,\"experience\":3,\"hasDeposit\":true}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403));
+        assertFalse(driverRepository.existsById("d-http-esc"));
+
+        mockMvc.perform(post("/drivers").with(httpBasic("httpalice", "secret123"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":\"d-http-alice\",\"name\":\"Alice\",\"email\":\"httpalice@test.com\",\"age\":25,\"experience\":3}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.hasDeposit").value(false));
+
+        mockMvc.perform(put("/drivers/d-http-alice").with(httpBasic("httpalice", "secret123"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"hasDeposit\":true}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(put("/drivers/d-http-alice/deposit").with(httpBasic("httpalice", "secret123"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"hasDeposit\":true}"))
+                .andExpect(status().isForbidden());
 
         mockMvc.perform(put("/drivers/d-http-alice").with(httpBasic("httpbob", "secret123"))
                         .contentType(MediaType.APPLICATION_JSON)
@@ -115,21 +137,68 @@ public class SecurityHttpIntegrationTest {
                 .andExpect(jsonPath("$.status").value(403));
         assertEquals("Alice", driverRepository.findById("d-http-alice").orElseThrow().getName());
 
-        mockMvc.perform(post("/cars/c-http-1/rent").with(httpBasic("httpbob", "secret123"))
+        mockMvc.perform(post("/rentals").with(httpBasic("httpbob", "secret123"))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"driverId\":\"d-http-alice\"}"))
+                        .content("{\"id\":\"r-forbid\",\"carId\":\"c-http-eco\",\"driverId\":\"d-http-alice\"}"))
                 .andExpect(status().isForbidden());
         assertEquals(0, rentalRepository.count());
 
-        mockMvc.perform(post("/cars/c-http-1/rent").with(httpBasic("httpalice", "secret123"))
+        mockMvc.perform(post("/rentals").with(httpBasic("httpalice", "secret123"))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"driverId\":\"d-http-alice\"}"))
-                .andExpect(status().isOk());
+                        .content("{\"id\":\"r-http-1\",\"carId\":\"c-http-eco\",\"driverId\":\"d-http-alice\"}"))
+                .andExpect(status().isCreated());
 
-        mockMvc.perform(post("/cars/c-http-1/return").with(httpBasic("httpbob", "secret123"))
+        mockMvc.perform(post("/rentals/r-http-1/swap-car").with(httpBasic("httpalice", "secret123"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newCarId\":\"c-http-prem\"}"))
+                .andExpect(status().isUnprocessableEntity());
+
+        assertEquals("RENTED", jdbcTemplate.queryForObject(
+                "select status from " + TEST_SCHEMA + ".cars where id = 'c-http-eco'", String.class));
+        assertEquals("AVAILABLE", jdbcTemplate.queryForObject(
+                "select status from " + TEST_SCHEMA + ".cars where id = 'c-http-prem'", String.class));
+
+        mockMvc.perform(post("/rentals/r-http-1/return").with(httpBasic("httpbob", "secret123"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"hours\":1,\"distance\":10.0}"))
                 .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/rentals/r-http-1/return").with(httpBasic("httpalice", "secret123"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"hours\":1,\"distance\":10.0}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(put("/drivers/d-http-alice/deposit").with(httpBasic("admin", "AdminPass123!"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"hasDeposit\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hasDeposit").value(true));
+
+        mockMvc.perform(post("/rentals").with(httpBasic("httpalice", "secret123"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":\"r-http-2\",\"carId\":\"c-http-eco\",\"driverId\":\"d-http-alice\"}"))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(post("/rentals/r-http-2/swap-car").with(httpBasic("httpalice", "secret123"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newCarId\":\"c-http-prem\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.car.id").value("c-http-prem"));
+
+        jdbcTemplate.execute(
+                "insert into " + TEST_SCHEMA + ".drivers (id, name, email, age, experience, has_deposit, rental_count, owner_id) " +
+                        "values ('d-http-leg', 'Legacy', 'http-leg@test.com', 30, 5, false, 0, null)");
+
+        mockMvc.perform(put("/drivers/d-http-leg/owner").with(httpBasic("httpalice", "secret123"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":\"u-http-alice\"}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(put("/drivers/d-http-leg/owner").with(httpBasic("admin", "AdminPass123!"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":\"u-http-alice\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ownerId").value("u-http-alice"));
 
         mockMvc.perform(get("/cars?minYear=1800").with(httpBasic("httpalice", "secret123")))
                 .andExpect(status().isBadRequest())

@@ -3,6 +3,7 @@ package app.web;
 import app.model.CarStatus;
 import app.model.CarType;
 import app.security.UserPrincipal;
+import app.service.CarService;
 import app.service.RentalService;
 import app.web.dto.*;
 import jakarta.validation.Valid;
@@ -21,9 +22,11 @@ import java.util.List;
 @RestController
 @RequestMapping("/cars")
 public class CarController {
+    private final CarService carService;
     private final RentalService rentalService;
 
-    public CarController(RentalService rentalService) {
+    public CarController(CarService carService, RentalService rentalService) {
+        this.carService = carService;
         this.rentalService = rentalService;
     }
 
@@ -35,12 +38,12 @@ public class CarController {
             @RequestParam(required = false) @Size(max = 100) String model,
             @AuthenticationPrincipal UserPrincipal principal
     ) {
-        return rentalService.listCars(type, status, minYear, model, principal.toCurrentUser());
+        return carService.listCars(type, status, minYear, model, principal.toCurrentUser());
     }
 
     @GetMapping("/{id}")
     public CarResponse get(@PathVariable String id, @AuthenticationPrincipal UserPrincipal principal) {
-        return rentalService.getCar(id, principal.toCurrentUser());
+        return carService.getCar(id, principal.toCurrentUser());
     }
 
     @PostMapping
@@ -48,7 +51,7 @@ public class CarController {
             @Valid @RequestBody CreateCarRequest req,
             @AuthenticationPrincipal UserPrincipal principal
     ) {
-        CarResponse car = rentalService.createCar(
+        CarResponse car = carService.createCar(
                 req.id(), req.brand(), req.model(), req.plateNumber(),
                 req.productionYear(), req.mileage(), req.type(), principal.toCurrentUser()
         );
@@ -65,7 +68,7 @@ public class CarController {
             @Valid @RequestBody UpdateCarRequest req,
             @AuthenticationPrincipal UserPrincipal principal
     ) {
-        return rentalService.updateCar(
+        return carService.updateCar(
                 id, req.brand(), req.model(), req.plateNumber(),
                 req.productionYear(), req.mileage(), principal.toCurrentUser()
         );
@@ -73,7 +76,7 @@ public class CarController {
 
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(@PathVariable String id, @AuthenticationPrincipal UserPrincipal principal) {
-        rentalService.deleteCar(id, principal.toCurrentUser());
+        carService.deleteCar(id, principal.toCurrentUser());
         return ResponseEntity.noContent().build();
     }
 

@@ -3,6 +3,7 @@ package app.web;
 import app.exception.ConflictException;
 import app.exception.ForbiddenException;
 import app.exception.NotFoundException;
+import app.exception.ValidationException;
 import app.model.CarStatus;
 import app.model.CarType;
 import app.model.Role;
@@ -11,6 +12,8 @@ import app.security.DatabaseUserDetailsService;
 import app.security.SecurityConfig;
 import app.security.UserPrincipal;
 import app.service.AuthService;
+import app.service.CarService;
+import app.service.DriverService;
 import app.service.RentalService;
 import app.web.dto.*;
 import org.junit.jupiter.api.Test;
@@ -26,20 +29,26 @@ import java.time.Instant;
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @WebMvcTest(
-        controllers = {AuthController.class, CarController.class, DriverController.class, RentalController.class, PingController.class, ApiErrors.class},
-        properties = "app.seed=false"
+        controllers = {AuthController.class, CarController.class, DriverController.class, RentalController.class, PingController.class, ApiErrors.class}
 )
 @Import(SecurityConfig.class)
 public class RentalControllerWebTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @MockitoBean
+    private CarService carService;
+
+    @MockitoBean
+    private DriverService driverService;
 
     @MockitoBean
     private RentalService rentalService;
@@ -72,7 +81,7 @@ public class RentalControllerWebTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.status").value(401));
 
-        verifyNoInteractions(rentalService);
+        verifyNoInteractions(carService, driverService, rentalService);
     }
 
     @Test
@@ -103,7 +112,7 @@ public class RentalControllerWebTest {
     }
 
     @Test
-    void testCarManagementRestrictedToAdmin() throws Exception {
+    void testCarManagementAndDriverAdminEndpointsRestrictedToAdmin() throws Exception {
         mockMvc.perform(post("/cars").with(user(alicePrincipal()))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"id\":\"c-1\",\"brand\":\"Kia\",\"model\":\"Rio\",\"plateNumber\":\"A111AA\",\"productionYear\":2021,\"mileage\":100.0,\"type\":\"ECONOMY\"}"))
@@ -120,7 +129,51 @@ public class RentalControllerWebTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.status").value(403));
 
-        verifyNoInteractions(rentalService);
+        mockMvc.perform(put("/drivers/d-1/deposit").with(user(alicePrincipal()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"hasDeposit\":true}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403));
+
+        mockMvc.perform(put("/drivers/d-1/owner").with(user(alicePrincipal()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":\"usr-alice\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403));
+
+        verifyNoInteractions(carService, driverService, rentalService);
+    }
+
+    @Test
+    void testAdminDepositAndOwnerEndpointsAndSwapCar() throws Exception {
+        DriverResponse updated = new DriverResponse("d-1", "Alice", "alice@test.com", 25, 3, true, 0, "usr-alice", "alice", null, null, List.of());
+        when(driverService.updateDeposit(eq("d-1"), eq(true), any())).thenReturn(updated);
+
+        mockMvc.perform(put("/drivers/d-1/deposit").with(user(adminPrincipal()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"hasDeposit\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hasDeposit").value(true));
+
+        when(driverService.assignOwner(eq("d-old"), eq("usr-alice"), any())).thenReturn(updated);
+        mockMvc.perform(put("/drivers/d-old/owner").with(user(adminPrincipal()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":\"usr-alice\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ownerId").value("usr-alice"));
+
+        RentalResponse swapped = new RentalResponse(
+                "r-1", true, null, null, null, Instant.now(), null,
+                new CarSummary("c-2", "Toyota", "Camry", "B222BB", CarType.ECONOMY, CarStatus.RENTED),
+                new DriverSummary("d-1", "Alice", "alice@test.com", 25, 3, true)
+        );
+        when(rentalService.swapCar(eq("r-1"), eq("c-2"), any())).thenReturn(swapped);
+
+        mockMvc.perform(post("/rentals/r-1/swap-car").with(user(alicePrincipal()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newCarId\":\"c-2\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.car.id").value("c-2"));
     }
 
     @Test
@@ -131,7 +184,7 @@ public class RentalControllerWebTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status").value(400));
 
-        verifyNoInteractions(rentalService);
+        verifyNoInteractions(carService, driverService, rentalService);
     }
 
     @Test
@@ -140,7 +193,7 @@ public class RentalControllerWebTest {
                 "c-1", "Kia", "Rio", "A111AA", 2021, 100.0,
                 CarStatus.AVAILABLE, CarType.ECONOMY, 18, 0, false, 15.0, 20.0, 5.0, null, null
         );
-        when(rentalService.createCar(eq("c-1"), eq("Kia"), eq("Rio"), eq("A111AA"), eq(2021), eq(100.0), eq(CarType.ECONOMY), any()))
+        when(carService.createCar(eq("c-1"), eq("Kia"), eq("Rio"), eq("A111AA"), eq(2021), eq(100.0), eq(CarType.ECONOMY), any()))
                 .thenReturn(response);
 
         mockMvc.perform(post("/cars").with(user(adminPrincipal()))
@@ -180,26 +233,34 @@ public class RentalControllerWebTest {
                 .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.error").value("Bad Request"));
 
-        when(rentalService.getDriver(eq("d-bob"), any()))
+        when(driverService.getDriver(eq("d-bob"), any()))
                 .thenThrow(new ForbiddenException("Access denied to another user's resource"));
         mockMvc.perform(get("/drivers/d-bob").with(user(alicePrincipal())))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.status").value(403));
 
-        when(rentalService.getCar(eq("missing"), any()))
+        when(carService.getCar(eq("missing"), any()))
                 .thenThrow(new NotFoundException("Car missing not found"));
         mockMvc.perform(get("/cars/missing").with(user(alicePrincipal())))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.status").value(404));
 
+        when(rentalService.swapCar(eq("r-1"), eq("c-prem"), any()))
+                .thenThrow(new ValidationException("Deposit required"));
+        mockMvc.perform(post("/rentals/r-1/swap-car").with(user(alicePrincipal()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newCarId\":\"c-prem\"}"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.status").value(422));
+
         doThrow(new ConflictException("Cannot delete car with rental history"))
-                .when(rentalService).deleteCar(eq("c-1"), any());
+                .when(carService).deleteCar(eq("c-1"), any());
         mockMvc.perform(delete("/cars/c-1").with(user(adminPrincipal())))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.status").value(409));
 
         doThrow(new OptimisticLockingFailureException("stale version"))
-                .when(rentalService).deleteCar(eq("c-stale"), any());
+                .when(carService).deleteCar(eq("c-stale"), any());
         mockMvc.perform(delete("/cars/c-stale").with(user(adminPrincipal())))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.status").value(409));

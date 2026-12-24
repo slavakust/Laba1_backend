@@ -6,6 +6,7 @@ import app.web.dto.CreateRentalRequest;
 import app.web.dto.RentalResponse;
 import app.web.dto.ReturnRequest;
 import app.web.dto.ReturnResponse;
+import app.web.dto.SwapCarRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -48,6 +49,15 @@ public class RentalController {
                 .buildAndExpand(rental.id())
                 .toUri();
         return ResponseEntity.created(location).body(rental);
+    }
+
+    @PostMapping("/{id}/swap-car")
+    public RentalResponse swapCar(
+            @PathVariable String id,
+            @Valid @RequestBody SwapCarRequest req,
+            @AuthenticationPrincipal UserPrincipal principal
+    ) {
+        return rentalService.swapCar(id, req.newCarId(), principal.toCurrentUser());
     }
 
     @PostMapping("/{id}/return")

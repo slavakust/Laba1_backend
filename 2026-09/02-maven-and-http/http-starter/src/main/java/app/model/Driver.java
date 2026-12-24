@@ -34,8 +34,8 @@ public class Driver implements Persistable<String> {
     @Column(name = "rental_count", nullable = false)
     private int rentalCount;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "owner_id", nullable = false)
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "owner_id")
     private UserAccount owner;
 
     @Version

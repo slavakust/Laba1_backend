@@ -1,13 +1,16 @@
 package app.web;
 
 import app.security.UserPrincipal;
-import app.service.RentalService;
+import app.service.DriverService;
+import app.web.dto.AssignOwnerRequest;
 import app.web.dto.CreateDriverRequest;
 import app.web.dto.DriverResponse;
+import app.web.dto.UpdateDepositRequest;
 import app.web.dto.UpdateDriverRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
@@ -20,10 +23,10 @@ import java.util.List;
 @RestController
 @RequestMapping("/drivers")
 public class DriverController {
-    private final RentalService rentalService;
+    private final DriverService driverService;
 
-    public DriverController(RentalService rentalService) {
-        this.rentalService = rentalService;
+    public DriverController(DriverService driverService) {
+        this.driverService = driverService;
     }
 
     @GetMapping
@@ -33,12 +36,12 @@ public class DriverController {
             @RequestParam(required = false) Boolean hasDeposit,
             @AuthenticationPrincipal UserPrincipal principal
     ) {
-        return rentalService.listDrivers(minAge, hasCar, hasDeposit, principal.toCurrentUser());
+        return driverService.listDrivers(minAge, hasCar, hasDeposit, principal.toCurrentUser());
     }
 
     @GetMapping("/{id}")
     public DriverResponse get(@PathVariable String id, @AuthenticationPrincipal UserPrincipal principal) {
-        return rentalService.getDriver(id, principal.toCurrentUser());
+        return driverService.getDriver(id, principal.toCurrentUser());
     }
 
     @PostMapping
@@ -46,7 +49,7 @@ public class DriverController {
             @Valid @RequestBody CreateDriverRequest req,
             @AuthenticationPrincipal UserPrincipal principal
     ) {
-        DriverResponse driver = rentalService.createDriver(
+        DriverResponse driver = driverService.createDriver(
                 req.id(), req.name(), req.email(), req.age(),
                 req.experience(), req.hasDeposit(), principal.toCurrentUser()
         );
@@ -63,15 +66,35 @@ public class DriverController {
             @Valid @RequestBody UpdateDriverRequest req,
             @AuthenticationPrincipal UserPrincipal principal
     ) {
-        return rentalService.updateDriver(
+        return driverService.updateDriver(
                 id, req.name(), req.email(), req.age(),
                 req.experience(), req.hasDeposit(), principal.toCurrentUser()
         );
     }
 
+    @PutMapping("/{id}/deposit")
+    @PreAuthorize("hasRole('ADMIN')")
+    public DriverResponse updateDeposit(
+            @PathVariable String id,
+            @Valid @RequestBody UpdateDepositRequest req,
+            @AuthenticationPrincipal UserPrincipal principal
+    ) {
+        return driverService.updateDeposit(id, req.hasDeposit(), principal.toCurrentUser());
+    }
+
+    @PutMapping("/{id}/owner")
+    @PreAuthorize("hasRole('ADMIN')")
+    public DriverResponse assignOwner(
+            @PathVariable String id,
+            @Valid @RequestBody AssignOwnerRequest req,
+            @AuthenticationPrincipal UserPrincipal principal
+    ) {
+        return driverService.assignOwner(id, req.userId(), principal.toCurrentUser());
+    }
+
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(@PathVariable String id, @AuthenticationPrincipal UserPrincipal principal) {
-        rentalService.deleteDriver(id, principal.toCurrentUser());
+        driverService.deleteDriver(id, principal.toCurrentUser());
         return ResponseEntity.noContent().build();
     }
 }

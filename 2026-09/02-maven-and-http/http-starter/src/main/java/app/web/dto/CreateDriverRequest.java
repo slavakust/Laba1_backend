@@ -8,5 +8,5 @@ public record CreateDriverRequest(
         @NotBlank @Email @Size(max = 150) String email,
         @NotNull @Min(18) @Max(120) Integer age,
         @NotNull @Min(0) @Max(100) Integer experience,
-        @NotNull Boolean hasDeposit
+        Boolean hasDeposit
 ) {}
