@@ -224,6 +224,12 @@ public class RentalControllerWebTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status").value(400));
 
+        mockMvc.perform(put("/drivers/d-1/deposit").with(user(adminPrincipal()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"hasDeposit\":\"abc\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
         mockMvc.perform(get("/cars?type=COMFORT").with(user(alicePrincipal())))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status").value(400));

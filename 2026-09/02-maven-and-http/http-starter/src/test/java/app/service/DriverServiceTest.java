@@ -124,4 +124,43 @@ public class DriverServiceTest {
         assertEquals(1, driverService.listDrivers(25, true, true, ALICE).size());
         verify(driverRepository).findFilteredWithDetails(25, List.of(true), true, false, false, "usr-alice");
     }
+
+    @Test
+    void testUpdateDriverAtomicityAndActiveRentalProtectionAndDelete() {
+        Driver aliceDriver = new Driver("d-1", "Alice", "alice@test.com", 25, 3, false, aliceAccount);
+        when(driverRepository.findByIdWithDetails("d-1")).thenReturn(Optional.of(aliceDriver));
+        when(driverRepository.findByIdWithOwner("d-1")).thenReturn(Optional.of(aliceDriver));
+
+        assertThrows(ValidationException.class, () ->
+                driverService.updateDriver("d-1", "Renamed", null, 17, null, null, ALICE));
+        assertThrows(ValidationException.class, () ->
+                driverService.updateDriver("d-1", "Renamed", null, 20, 10, null, ALICE));
+        assertEquals("Alice", aliceDriver.getName());
+        verify(driverRepository, never()).save(any());
+
+        when(rentalRepository.existsByDriverIdAndActiveTrue("d-1")).thenReturn(true);
+        assertThrows(ConflictException.class, () ->
+                driverService.updateDriver("d-1", null, null, 30, null, null, ADMIN));
+        assertThrows(ConflictException.class, () ->
+                driverService.updateDriver("d-1", null, null, null, 5, null, ADMIN));
+        assertThrows(ConflictException.class, () ->
+                driverService.updateDriver("d-1", null, null, null, null, true, ADMIN));
+        assertThrows(ConflictException.class, () ->
+                driverService.updateDeposit("d-1", true, ADMIN));
+        assertEquals(25, aliceDriver.getAge());
+        assertEquals(3, aliceDriver.getExperience());
+        assertFalse(aliceDriver.isHasDeposit());
+
+        DriverResponse renamed = driverService.updateDriver("d-1", "Alice Updated", null, null, null, null, ALICE);
+        assertEquals("Alice Updated", renamed.name());
+
+        when(rentalRepository.existsByDriverIdAndActiveTrue("d-1")).thenReturn(false);
+        when(rentalRepository.existsByDriverId("d-1")).thenReturn(true);
+        assertThrows(ConflictException.class, () -> driverService.deleteDriver("d-1", ALICE));
+        verify(driverRepository, never()).delete(any());
+
+        when(rentalRepository.existsByDriverId("d-1")).thenReturn(false);
+        driverService.deleteDriver("d-1", ALICE);
+        verify(driverRepository).delete(aliceDriver);
+    }
 }

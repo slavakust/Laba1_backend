@@ -51,8 +51,8 @@ public abstract class AbstractPostgresIntegrationTest {
     }
 
     private static String resolveBaseUrl() {
-        String configured = System.getenv("TEST_DB_URL");
-        if (configured != null && !configured.isBlank()) {
+        String configured = envOrDefault("TEST_DB_URL", null);
+        if (configured != null) {
             return configured;
         }
         return "jdbc:postgresql://localhost:5432/postgres";
@@ -66,6 +66,10 @@ public abstract class AbstractPostgresIntegrationTest {
     }
 
     private static String envOrDefault(String key, String fallback) {
+        String prop = System.getProperty(key);
+        if (prop != null && !prop.isBlank()) {
+            return prop;
+        }
         String val = System.getenv(key);
         return (val != null && !val.isBlank()) ? val : fallback;
     }

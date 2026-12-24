@@ -42,6 +42,8 @@ curl -i -s -u "alice:alice-password-1" -X POST "${BASE_URL}/drivers" -H "Content
 curl -i -s -u "bob:bob-password-1" -X POST "${BASE_URL}/drivers" -H "Content-Type: application/json" -d '{"id":"drv-bob","name":"Bob Senior","email":"bob@test.com","age":30,"experience":7}'
 curl -i -s -u "alice:alice-password-1" -X PUT "${BASE_URL}/drivers/drv-alice/deposit" -H "Content-Type: application/json" -d '{"hasDeposit":true}'
 curl -i -s -u "alice:alice-password-1" -X PUT "${BASE_URL}/drivers/drv-alice" -H "Content-Type: application/json" -d '{"hasDeposit":true}'
+curl -i -s -u "alice:alice-password-1" -X PUT "${BASE_URL}/drivers/drv-alice/owner" -H "Content-Type: application/json" -d '{"userId":"usr-bob"}'
+curl -i -s -u "${ADMIN_AUTH}" -X PUT "${BASE_URL}/drivers/drv-alice/owner" -H "Content-Type: application/json" -d '{"userId":"usr-bob"}'
 curl -i -s -u "alice:alice-password-1" "${BASE_URL}/drivers"
 curl -i -s -u "${ADMIN_AUTH}" "${BASE_URL}/drivers"
 curl -i -s -u "alice:alice-password-1" "${BASE_URL}/drivers/drv-bob"
@@ -64,7 +66,7 @@ curl -i -s -u "bob:bob-password-1" -X POST "${BASE_URL}/cars/car-prem-1/rent" -H
 curl -i -s -u "${ADMIN_AUTH}" "${BASE_URL}/rentals?active=true"
 curl -i -s -u "bob:bob-password-1" -X POST "${BASE_URL}/cars/car-prem-1/return" -H "Content-Type: application/json" -d '{"hours":3,"distance":120.0}'
 
-curl -i -s -u "${ADMIN_AUTH}" -X DELETE "${BASE_URL}/cars/car-eco-1"
+curl -i -s -u "${ADMIN_AUTH}" -X DELETE "${BASE_URL}/cars/car-eco-2"
 curl -i -s -u "${ADMIN_AUTH}" -X POST "${BASE_URL}/cars" -H "Content-Type: application/json" -d '{"id":"car-temp","brand":"Lada","model":"Vesta","plateNumber":"T999TT","productionYear":2022,"mileage":10.0,"type":"ECONOMY"}'
 curl -i -s -u "${ADMIN_AUTH}" -X DELETE "${BASE_URL}/cars/car-temp"
 curl -i -s -u "${ADMIN_AUTH}" -X DELETE "${BASE_URL}/cars/car-temp"
