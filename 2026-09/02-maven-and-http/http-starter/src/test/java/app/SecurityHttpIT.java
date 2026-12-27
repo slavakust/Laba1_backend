@@ -25,7 +25,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles("test")
 @SpringBootTest
 @AutoConfigureMockMvc
-public class SecurityHttpIntegrationTest extends AbstractPostgresIntegrationTest {
+public class SecurityHttpIT extends AbstractPostgresIntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;

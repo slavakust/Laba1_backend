@@ -42,7 +42,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @ActiveProfiles("test")
 @SpringBootTest
-public class RentalPersistenceIntegrationTest extends AbstractPostgresIntegrationTest {
+public class RentalPersistenceIT extends AbstractPostgresIntegrationTest {
 
     private CurrentUser adminUser;
 

@@ -4,30 +4,23 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import javax.sql.DataSource;
-import java.sql.Connection;
-import java.sql.DriverManager;
-import java.sql.Statement;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 public abstract class AbstractPostgresIntegrationTest {
     protected static final String TEST_SCHEMA = "test_" + UUID.randomUUID().toString().replace("-", "");
-    private static final String BASE_URL = resolveBaseUrl();
-    private static final String DB_USER = envOrDefault("TEST_DB_USER", "postgres");
-    private static final String DB_PASS = envOrDefault("TEST_DB_PASS", "postgres");
-    private static final String SCHEMA_URL = appendSchemaParam(BASE_URL, TEST_SCHEMA);
+
+    private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18.4-bookworm")
+            .withDatabaseName("rental_test")
+            .withUsername("postgres")
+            .withPassword("postgres");
 
     static {
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            try (Connection conn = DriverManager.getConnection(BASE_URL, DB_USER, DB_PASS);
-                 Statement st = conn.createStatement()) {
-                st.execute("drop schema if exists " + TEST_SCHEMA + " cascade");
-            } catch (Exception ignored) {
-            }
-        }));
+        POSTGRES.start();
     }
 
     @Autowired
@@ -38,7 +31,9 @@ public abstract class AbstractPostgresIntegrationTest {
 
     @DynamicPropertySource
     static void configureIsolatedSchema(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", () -> SCHEMA_URL);
+        registry.add("spring.datasource.url", () -> appendSchemaParam(POSTGRES.getJdbcUrl(), TEST_SCHEMA));
+        registry.add("spring.datasource.username", POSTGRES::getUsername);
+        registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("spring.flyway.schemas", () -> TEST_SCHEMA);
         registry.add("spring.flyway.default-schema", () -> TEST_SCHEMA);
         registry.add("spring.jpa.properties.hibernate.default_schema", () -> TEST_SCHEMA);
@@ -50,27 +45,10 @@ public abstract class AbstractPostgresIntegrationTest {
         jdbcTemplate.execute("truncate table " + TEST_SCHEMA + ".rentals, " + TEST_SCHEMA + ".cars, " + TEST_SCHEMA + ".drivers, " + TEST_SCHEMA + ".users cascade");
     }
 
-    private static String resolveBaseUrl() {
-        String configured = envOrDefault("TEST_DB_URL", null);
-        if (configured != null) {
-            return configured;
-        }
-        return "jdbc:postgresql://localhost:5432/postgres";
-    }
-
     private static String appendSchemaParam(String url, String schema) {
         if (url.contains("currentSchema=")) {
             return url.replaceAll("currentSchema=[^&]+", "currentSchema=" + schema);
         }
         return url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema;
-    }
-
-    private static String envOrDefault(String key, String fallback) {
-        String prop = System.getProperty(key);
-        if (prop != null && !prop.isBlank()) {
-            return prop;
-        }
-        String val = System.getenv(key);
-        return (val != null && !val.isBlank()) ? val : fallback;
     }
 }
