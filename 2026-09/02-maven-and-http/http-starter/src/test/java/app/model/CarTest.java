@@ -15,7 +15,7 @@ public class CarTest {
         assertEquals(0, car.getMinExperience());
         assertFalse(car.isDepositRequired());
 
-        assertEquals(30.0, car.calculateCost(2, 30.0));
+        assertEquals(999.0, car.calculateCost(2, 30.0));
         assertEquals(30.0, car.calculateCost(2, 40.0));
         assertEquals(80.0, car.calculateCost(2, 50.0));
         assertEquals(15.0, car.calculateCost(0, 10.0));
