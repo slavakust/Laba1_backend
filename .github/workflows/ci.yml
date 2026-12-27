@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: 2026-09/02-maven-and-http/http-starter
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25 with Maven cache
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: 2026-09/02-maven-and-http/http-starter/pom.xml
+
+      - name: Compile project
+        run: mvn -B test-compile
+
+      - name: Run unit tests
+        run: mvn -B test
+
+      - name: Run integration tests (Testcontainers)
+        run: mvn -B failsafe:integration-test failsafe:verify
+
+      - name: Build executable JAR
+        run: mvn -B package -DskipTests
+
+      - name: Publish test summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob
+          import os
+          import xml.etree.ElementTree as ET
+
+          files = sorted(
+              glob.glob("target/surefire-reports/TEST-*.xml")
+              + glob.glob("target/failsafe-reports/TEST-*.xml")
+          )
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          lines = ["## Test Results", ""]
+          if not files:
+              lines.append("No test reports were generated.")
+          else:
+              lines.append("| Suite | Tests | Failures | Errors | Skipped | Time (s) |")
+              lines.append("| --- | ---: | ---: | ---: | ---: | ---: |")
+              totals = [0, 0, 0, 0]
+              total_time = 0.0
+              failed_cases = []
+              for path in files:
+                  root = ET.parse(path).getroot()
+                  name = root.attrib.get("name", path)
+                  tests = int(root.attrib.get("tests", "0"))
+                  failures = int(root.attrib.get("failures", "0"))
+                  errors = int(root.attrib.get("errors", "0"))
+                  skipped = int(root.attrib.get("skipped", "0"))
+                  time_s = float(root.attrib.get("time", "0"))
+                  totals[0] += tests
+                  totals[1] += failures
+                  totals[2] += errors
+                  totals[3] += skipped
+                  total_time += time_s
+                  lines.append(f"| `{name}` | {tests} | {failures} | {errors} | {skipped} | {time_s:.3f} |")
+                  for tc in root.findall("testcase"):
+                      bad = tc.find("failure")
+                      if bad is None:
+                          bad = tc.find("error")
+                      if bad is not None:
+                          cname = tc.attrib.get("classname", name)
+                          tname = tc.attrib.get("name", "")
+                          msg = bad.attrib.get("message", "").replace("\n", " ")
+                          failed_cases.append(f"- `{cname}#{tname}`: {msg}")
+              lines.append(f"| **Total** | **{totals[0]}** | **{totals[1]}** | **{totals[2]}** | **{totals[3]}** | **{total_time:.3f}** |")
+              if failed_cases:
+                  lines.append("")
+                  lines.append("### Failed Tests")
+                  lines.extend(failed_cases)
+          content = "\n".join(lines) + "\n"
+          print(content)
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write(content)
+          PY
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            2026-09/02-maven-and-http/http-starter/target/surefire-reports/
+            2026-09/02-maven-and-http/http-starter/target/failsafe-reports/
+          if-no-files-found: warn
+
+      - name: Upload executable JAR
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: http-starter-jar
+          path: 2026-09/02-maven-and-http/http-starter/target/http-starter-1.0-SNAPSHOT.jar
+          if-no-files-found: error
